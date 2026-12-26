@@ -72,11 +72,20 @@ class Fill:
                 self.contracts, self.price)
 
 
+    @property
+    def unnamed(self) -> tuple:
+        """identity without the account."""
+        when, _, *rest = self.identity
+        return (when, *rest)
+
+
 @dataclass
 class ActivityImport:
     fills: list[Fill] = field(default_factory=list)
     skipped: int = 0                  # non-option rows (dividends, stock…)
     unreadable: list[str] = field(default_factory=list)
+    labelled: bool = False            # rows name their account
+    numbers: dict[str, str] = field(default_factory=dict)  # last 4 → account
 
 
 @dataclass(frozen=True)
@@ -96,6 +105,7 @@ class PositionsImport:
     holdings: list[Holding] = field(default_factory=list)
     as_of: str = ""
     unreadable: list[str] = field(default_factory=list)
+    numbers: dict[str, str] = field(default_factory=dict)  # last 4 → account
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +151,14 @@ def _date(raw) -> Optional[date]:
 def _account(raw) -> str:
     """'IRA-1 *1234' and 'IRA-1' are one account in two layouts."""
     return re.sub(r"\s*\*\d+$", "", str(raw or "").strip())
+
+
+def _note_number(numbers: dict[str, str], raw_name, raw_number="") -> None:
+    """Remember which account a number belongs to ('IRA *1234' or its own column)."""
+    m = re.search(r"\*(\d{4})$", str(raw_name or "").strip()) or re.search(
+        r"(\d{4})$", str(raw_number or "").strip())
+    if m and _account(raw_name):
+        numbers[m[1]] = _account(raw_name)
 
 
 def _table(text: str, starts: tuple[str, ...]) -> list[dict]:
@@ -202,6 +220,9 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
         when = _date(row.get("Run Date") or row.get("Date"))
         if when is None:
             continue                         # footer / disclaimer
+        if row.get("Account"):
+            out.labelled = True
+            _note_number(out.numbers, row["Account"], row.get("Account Number"))
         action_text = row.get("Action") or row.get("Activity Description") or ""
         action_text = action_text.strip()
         cancel = bool(_CANCEL.match(action_text))
@@ -256,6 +277,51 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
     return out
 
 
+def name_accounts(
+    files: list[tuple[str, ActivityImport]], numbers: dict[str, str],
+) -> tuple[list[list[Fill]], list[str]]:
+    """
+    Give single-account exports, which don't name their account, the name
+    the other files use. Without it the same trade looks like two.
+
+    The number in the file name ("History_for_Account_X12341234.csv")
+    settles it; otherwise the account whose trades match does. Returns the
+    fills per file, and the names of files that couldn't be placed.
+    """
+    known = dict(numbers)
+    for _, a in files:
+        known.update(a.numbers)
+    named: dict[str, Counter] = {}
+    for _, a in files:
+        if a.labelled:
+            for account in {f.account for f in a.fills}:
+                mine = Counter(f.unnamed for f in a.fills if f.account == account)
+                named[account] = named.get(account, Counter()) | mine
+
+    out, unplaced = [], []
+    for name, a in files:
+        if a.labelled:
+            out.append(a.fills)
+            continue
+        m = re.search(r"\d(\d{4})(?!\d)", name)
+        account = known.get(m[1]) if m else None
+        if account is None and named:
+            mine = Counter(f.unnamed for f in a.fills)
+            shared = {k: (mine & v).total() for k, v in named.items()}
+            best = max(shared, key=shared.get)
+            others = sum(n for k, n in shared.items() if k != best)
+            # Accounts often hold the same contract, so ask for a clear lead.
+            if shared[best] >= 3 and shared[best] > 2 * others:
+                account = best
+        if account is None:
+            if named and a.fills and a.fills[0].account not in named:
+                unplaced.append(name)
+            out.append(a.fills)
+        else:
+            out.append([replace(f, account=account) for f in a.fills])
+    return out, unplaced
+
+
 def merge_fills(batches: list[list[Fill]]) -> list[Fill]:
     """
     Combine exports that may overlap. Two identical fills inside ONE file
@@ -308,6 +374,7 @@ def parse_positions(text: str) -> PositionsImport:
         account = _account(row.get("account name") or row.get("account"))
         if not symbol or not account:
             continue
+        _note_number(out.numbers, account, row.get("account number"))
         value = _num(row.get("current value", row.get("value")))
         quantity = _num(row.get("quantity"))
         last = _num(row.get("last price", row.get("last")))

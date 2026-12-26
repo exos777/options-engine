@@ -55,16 +55,37 @@ def stop_comparison(
     )
 
 
+def rolled_into(trade: RoundTrip, trades: list[RoundTrip]) -> list[RoundTrip]:
+    """Finished puts on the same stock sold the day *trade* closed, expiring later."""
+    return [
+        t for t in trades
+        if t.account == trade.account and t.ticker == trade.ticker
+        and t.symbol.option_type == trade.symbol.option_type
+        and t.opened == trade.closed and t.symbol.expiration > trade.symbol.expiration
+    ]
+
+
 def _stop_rule(trades: list[RoundTrip], multiple: float) -> Optional[Rule]:
     mine = [t for t in trades if t.strategy == "Day-trade CSP"]
     n, lost, capped = stop_comparison(mine, multiple)
     if not n:
         return None
+    past = [t for t in mine if t.credit > 0 and t.debit > multiple * t.credit]
+    rolled = [r for r in (rolled_into(t, trades) for t in past) if r]
+    after = ""
+    if rolled:
+        total = sum({id(t): t.pnl for r in rolled for t in r}.values())
+        after = (
+            f" You sold a later put the same day after {len(rolled)} of them, and "
+            f"those made {money(total)}. That was a new trade; the stop still "
+            "decides what the first one costs."
+        )
     return Rule(
         f"Buy back same-day puts at {multiple:g}× the credit",
         f"{n} of {len(mine)} ran past that and lost ${lost:,.0f}. Clean exits at "
         f"the stop would have lost ${capped:,.0f}. The export can't show winners "
-        "that would have been stopped too, so the real saving is smaller.",
+        "that would have been stopped too, so the real saving is smaller."
+        + after,
         n,
     )
 
@@ -94,6 +115,13 @@ def _ticker_rule(trades: list[RoundTrip]) -> Optional[Rule]:
         )
     else:
         title = f"Stop selling {what}"
+    mine = [t for t in trades if t.strategy == strategy and t.ticker == s.label]
+    rolled = rolled_into(min(mine, key=lambda t: t.pnl), trades)
+    if rolled:
+        detail += (
+            f" After the worst one you sold a later put the same day, which made "
+            f"{money(sum(t.pnl for t in rolled))}."
+        )
     other = next(k for k in _PUTS if k != strategy)
     o = summarize("", [t for t in trades if t.strategy == other and t.ticker == s.label])
     if o.trades and o.total_pnl > 0:

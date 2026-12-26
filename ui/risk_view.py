@@ -68,6 +68,13 @@ def _render_files(names: list[str], as_of: str) -> None:
         if files and c[1].button("Remove my activity"):
             personal_data.clear_activity()
             st.rerun()
+    unplaced = personal_data.unplaced_files()
+    if unplaced:
+        st.warning(
+            f"{', '.join(unplaced)} doesn't say which account it covers, so its "
+            "trades may be counted twice. Remove your activity, then add the files "
+            "again with that account's name typed in, exactly as Fidelity shows it."
+        )
     newest = personal_data.stale_positions()
     if newest:
         st.warning(

@@ -9,7 +9,8 @@ from portfolio.edge import (
     RoundTrip, breakdown, edge_scores, group_trades, match_round_trips, summarize,
 )
 from portfolio.fidelity_import import (
-    OptionSymbol, merge_fills, parse_activity, parse_positions, parse_symbol,
+    OptionSymbol, merge_fills, name_accounts, parse_activity, parse_positions,
+    parse_symbol,
 )
 from portfolio.edge_rules import record_text, records, rules, stop_comparison
 from ui.edge_view import nothing_to_score
@@ -201,3 +202,54 @@ def test_a_bought_option_expiring_is_not_an_unmatched_close():
             "Mar-13-2026,YOU BOUGHT OPENING TRANSACTION,AAA260313C100,5,1.00,-500,IRA,1\n")
     r = match_round_trips(parse_activity(text).fills)
     assert r.unmatched_closes == 0 and not r.trips
+
+
+def _single_and_all(rows):
+    """The same trades as a one-account export and an all-accounts export."""
+    single = parse_activity(HEAD + "".join(row(*r) for r in rows))
+    lines = "".join(
+        f'{d},IRA A,Z1111234,{a} (Margin)," -{s}",x,Margin,{p},"{q}",,,"","{amt}",\n'
+        for d, a, s, q, p, amt in rows
+    )
+    both = parse_activity(
+        "Run Date,Account,Account Number,Action,Symbol,Description,Type,Price ($),"
+        "Quantity,Commission ($),Fees ($),Accrued Interest ($),Amount ($),Settlement Date\n"
+        + lines
+        + '03/02/2026,IRA B,Z1115678,YOU SOLD OPENING TRANSACTION," -AAA260306P90",x,'
+          'Margin,1,"-1",,,"","99",\n'
+    )
+    return single, both
+
+
+ROWS = [
+    ("03/05/2026", "YOU BOUGHT CLOSING TRANSACTION", "AAA260306P90", 1, 0.5, -50),
+    ("03/03/2026", "YOU SOLD OPENING TRANSACTION", "BBB260306P80", -2, 2, 199),
+    ("03/02/2026", "YOU SOLD OPENING TRANSACTION", "AAA260306P90", -1, 1, 99),
+]
+
+
+@pytest.mark.parametrize("name", ["History_for_Account_Z1111234.csv", "history.csv"])
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_file_that_does_not_name_its_account_is_not_counted_twice(name, flip):
+    single, both = _single_and_all(ROWS)
+    files = [(name, single), ("all.csv", both)][:: -1 if flip else 1]
+    batches, unplaced = name_accounts(files, {})
+    merged = merge_fills(batches)
+    assert len(merged) == 4 and {f.account for f in merged} == {"IRA A", "IRA B"}
+    assert not unplaced
+
+
+def test_a_file_that_cannot_be_placed_is_reported():
+    single, both = _single_and_all(ROWS)
+    lone = parse_activity(HEAD + row(
+        "02/02/2026", "YOU SOLD OPENING TRANSACTION", "CCC260206P50", -1, 1, 99))
+    assert name_accounts([("x.csv", lone), ("all.csv", both)], {})[1] == ["x.csv"]
+    assert name_accounts([("x.csv", lone)], {})[1] == []
+    placed, none = name_accounts([("x_1111234.csv", lone)], {"1234": "IRA A"})
+    assert placed[0][0].account == "IRA A" and not none
+
+
+def test_rules_mention_the_put_sold_after_the_loss():
+    loss = _trip("AAA", 100, 400)
+    after = _trip("AAA", 500, 50, dte=5, held=3)
+    assert "after 1 of them, and those made +$450" in rules([loss, after], 2)[0].detail

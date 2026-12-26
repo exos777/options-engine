@@ -299,7 +299,10 @@ puts count premium only, so say so wherever windows are compared.
 
 Fidelity file quirks handled in the parser: a cancelled trade removes its
 original, a trade listed as both settled and "Processing" counts once, and an
-assignment dated a day apart in two layouts counts once.
+assignment dated a day apart in two layouts counts once. A single-account export doesn't name its
+account, so `name_accounts` works it out from the number in the file name or
+from matching trades; if it can't, the Positions tab says so. Done on every
+read, so files already stored are covered.
 
 ## Privacy
 

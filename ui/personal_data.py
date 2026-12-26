@@ -21,7 +21,7 @@ from data import store
 from portfolio.edge import EdgeStats, MatchResult, RoundTrip, edge_scores, group_trades, match_round_trips
 from portfolio.edge_rules import records
 from portfolio.fidelity_import import (
-    Fill, Holding, merge_fills, parse_activity, parse_positions, positions_date,
+    Fill, Holding, merge_fills, name_accounts, parse_activity, parse_positions, positions_date,
 )
 from portfolio.household import (
     DEFAULT_TICKER_CAP, DEFAULT_WHEEL_CAP, HouseholdReport, build_household,
@@ -168,11 +168,22 @@ def holdings() -> tuple[list[Holding], str]:
     return [h for h in parsed.holdings if h.account not in skip], parsed.as_of
 
 
+def _batches() -> tuple[list[list[Fill]], list[str]]:
+    positions = _load(_POSITIONS, "")
+    return name_accounts(
+        [(f["name"], parse_activity(f["text"], f["account"])) for f in activity_files()],
+        parse_positions(positions).numbers if positions else {},
+    )
+
+
 def fills() -> list[Fill]:
     """Option trades from every activity file, oldest first."""
-    return merge_fills(
-        [parse_activity(f["text"], f["account"]).fills for f in activity_files()]
-    )
+    return merge_fills(_batches()[0])
+
+
+def unplaced_files() -> list[str]:
+    """Activity files whose account is unknown, so overlaps may count twice."""
+    return _batches()[1]
 
 
 def stale_positions() -> Optional[date]:

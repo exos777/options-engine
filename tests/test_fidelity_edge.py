@@ -11,7 +11,7 @@ from portfolio.edge import (
 from portfolio.fidelity_import import (
     merge_fills, parse_activity, parse_positions, parse_symbol,
 )
-from ui.edge_view import stop_comparison
+from ui.edge_view import nothing_to_score, stop_comparison
 
 HEAD = (
     "\ufeff\n\nRun Date,Action,Symbol,Description,Type,Price ($),Quantity,"
@@ -96,6 +96,14 @@ def test_close_without_an_open_is_reported_not_guessed():
     only_close = [f for f in parse_activity(WEB, "BKG").fills if f.action == "BTC"]
     r = match_round_trips(only_close)
     assert not r.trips and r.unmatched_closes == 3
+
+
+def test_loaded_activity_without_openings_says_so():
+    only_close = [f for f in parse_activity(WEB, "BKG").fills if f.action == "BTC"]
+    note = nothing_to_score(only_close, match_round_trips(only_close))
+    assert "is loaded" in note and "3 contracts ending" in note
+    only_open = [f for f in parse_activity(WEB, "BKG").fills if f.action == "STO"]
+    assert "none have ended" in nothing_to_score(only_open, match_round_trips(only_open))
 
 
 def test_stats_and_scores():

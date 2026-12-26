@@ -1,4 +1,4 @@
-"""Risk tab — the household if every short put were assigned."""
+"""Positions tab: Fidelity uploads, and the household if every short put were assigned."""
 
 from __future__ import annotations
 

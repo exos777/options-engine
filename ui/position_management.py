@@ -367,7 +367,7 @@ def _choose_position() -> Optional[ShortOption]:
     """
     holdings, as_of = personal_data.holdings()
     if not holdings:
-        st.info("Upload your positions on the Risk tab to pick from your own options.")
+        st.info("Upload your positions on the Positions tab to pick from your own options.")
         return None
     first, last = trading_week(datetime.now(ZoneInfo("America/New_York")))
     live = [s for s in short_options(holdings) if s.option.expiration >= first]

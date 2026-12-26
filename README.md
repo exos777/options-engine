@@ -9,10 +9,10 @@ puts, and the weekly wheel. It finds and tracks trades. It never places orders.
 
 | Tab | What it does |
 |---|---|
-| **Risk** | Home tab. Upload Fidelity positions and activity once; shows household put obligations against your caps and feeds the other tabs |
+| **Positions** | Home tab. Upload Fidelity positions and activity once; shows household put obligations against your caps and feeds the other tabs |
 | **Day Trade** | Scans high-premium names, then watches up to 10 live and marks each WAIT, WATCH, ENTRY CONFIRMED or INVALIDATED. Tracks open day trades against a 50% target, 2× stop and 3:45 pm close |
 | **Wheel** | Best 7–14 day put per ticker, covered calls on shares you hold, and the single-ticker screener with charts |
-| **Manage & Roll** | Pick from your own options expiring this week, largest assignment first. Roll, assign or close, with the current option's result shown separately |
+| **Roll** | Pick from your own options expiring this week, largest assignment first. Roll, assign or close, with the current option's result shown separately |
 | **My Edge** | Your real results by strategy, ticker and days to expiration, from Fidelity activity exports |
 
 Signal thresholds and score weights are starting points. They have not been
@@ -89,7 +89,7 @@ The Day Trade tab warns you if saved data would be lost on the next deploy.
 
 Set `APP_PASSWORD` before you host this anywhere public. Without it, anyone
 with the link can open the app. Uploaded files, tracked trades and the
-Manage & Roll form are then kept in the browser session only and never saved
+Roll form are then kept in the browser session only and never saved
 or shown to others. With a password they are saved in the database.
 
 ---

@@ -170,7 +170,7 @@ side pays most while keeping assignment under my limit?"
   bearish → CC).
 - Nothing guarantees zero assignment; earnings before expiry are flagged.
 
-## Roll Events (Manage & Roll)
+## Roll Events (Roll tab)
 
 Roll search is 7–30 DTE, 7–14 preferred. (Overrides "DTE > 21 → NO TRADE"
 for rolls only.) Leg 1's realized profit or loss is always shown on its
@@ -206,8 +206,8 @@ three picks (Safe / Balanced / Premium) and explains the event instead.
 
 ## Tabs
 
-Risk | Day Trade | Wheel (Weekly puts / Covered calls / One ticker in
-depth) | Manage & Roll | My Edge. Risk is the home tab. Day trades and the wheel have different
+Positions | Day Trade | Wheel (Weekly puts / Covered calls / One ticker in
+depth) | Roll | My Edge. Positions is the home tab. Day trades and the wheel have different
 rules: never apply one side's filters to the other. There is no Journal
 tab: the trader removed it, so don't add one back.
 
@@ -251,10 +251,10 @@ filters above for this tab only:
 
 ## Uploaded Positions Drive Wheel and Roll
 
-The trader uploads Fidelity positions and activity once, on the Risk tab
+The trader uploads Fidelity positions and activity once, on the Positions tab
 (one box, either file, either layout). `portfolio/shorts.py` reads them:
 
-- Manage & Roll opens on a dropdown of short options expiring this week,
+- Roll opens on a dropdown of short options expiring this week,
   one line per ACCOUNT, sorted by assignment value (strike × 100 ×
   contracts), largest selected. "This week" runs through Friday; from
   Friday's close it means the coming week. "Show later expirations" lists
@@ -285,13 +285,15 @@ always show their date.
 
 `portfolio/edge.py` matches Fidelity fills FIFO, groups them into trades,
 and compares by strategy, ticker and DTE. Under 20 trades is labelled
-"too few". Unmatched closes are counted and shown, never guessed.
+"too few". Unmatched closes are counted and shown, never guessed. When a
+loaded file has no finished trade, the tab says what it did load and that
+a longer date range is needed; "upload" is only for when nothing is loaded.
 
 ## Privacy
 
 The repo is public. Never commit account data, real trades or P&L, not
 even in tests or screenshots. Uploads, tracked trades, day-trade settings
-and the Manage & Roll form stay in the browser session unless
+and the Roll form stay in the browser session unless
 `APP_PASSWORD` is set. Without a password, never save them to the database
 or show what is already saved there.
 
@@ -332,7 +334,7 @@ App must always answer:
 - `ui/scanner.py` — same-day CSP scan (records ATM IV daily for true IV rank)
 - `ui/day_desk.py` — Day Trade tab: signal board, open day trades
 - `ui/wheel_desk.py` — Wheel tab: weekly puts and covered calls
-- `ui/risk_view.py`, `ui/edge_view.py` — Risk and My Edge tabs
+- `ui/risk_view.py`, `ui/edge_view.py` — Positions and My Edge tabs
 - `ui/auth.py` — optional `APP_PASSWORD` gate
 - `ui/personal_data.py` — private data: Fidelity files, tracked day trades (session, or DB with a password)
 - `ui/style.py` — shared CSS and card helpers

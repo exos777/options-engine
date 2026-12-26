@@ -3,7 +3,7 @@ Wheel desk — weekly puts on stocks worth owning, calls on shares you hold.
 
 Both scans rank one best strike per ticker, 7–14 days out, priced at the
 bid, with the full terms on every row. Position size comes from the
-household limits when a positions file is loaded (Risk tab).
+household limits when a positions file is loaded (Positions tab).
 """
 
 from __future__ import annotations
@@ -201,7 +201,7 @@ def render_weekly_puts(dp) -> None:
             pass
         _run(dp, "wheel_puts", "put", {t: None for t in watchlist})
     if household is None:
-        st.caption("Load your positions on the Risk tab to see how many contracts fit.")
+        st.caption("Load your positions on the Positions tab to see how many contracts fit.")
 
     def size(p: WeeklyPick):
         if household is None:
@@ -214,7 +214,7 @@ def render_weekly_puts(dp) -> None:
 def render_covered_calls(dp) -> None:
     holdings, as_of = personal_data.holdings()
     if not holdings:
-        st.info("Load your positions on the Risk tab to scan calls on your shares.")
+        st.info("Load your positions on the Positions tab to scan calls on your shares.")
         return
     _, friday = trading_week(datetime.now(_MARKET_TZ))
     c = st.columns(2)

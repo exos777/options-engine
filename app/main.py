@@ -518,7 +518,7 @@ if (run_button or auto_run) and ticker_input and active_expiration:
 def _render_csp_capacity(result) -> None:
     """How many contracts of each recommended put fit the household caps."""
     if _household is None:
-        st.caption("Load your positions on the Risk tab to see how many contracts fit.")
+        st.caption("Load your positions on the Positions tab to see how many contracts fit.")
         return
     parts = []
     for rec in result.recommendations:
@@ -534,7 +534,7 @@ full_ind = st.session_state.get("full_ind")
 expected_move: float = st.session_state.get("expected_move", 0.0)
 
 tab_risk, tab_day, tab_wheel, tab_position, tab_edge = st.tabs([
-    "Risk", "Day Trade", "Wheel", "Manage & Roll", "My Edge",
+    "Positions", "Day Trade", "Wheel", "Roll", "My Edge",
 ])
 
 with tab_day:

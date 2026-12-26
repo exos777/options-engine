@@ -6,8 +6,9 @@ import pandas as pd
 import streamlit as st
 
 from portfolio.edge import (
-    MIN_SAMPLE, EdgeStats, RoundTrip, breakdown, dte_bucket, summarize,
+    MIN_SAMPLE, EdgeStats, MatchResult, RoundTrip, breakdown, dte_bucket, summarize,
 )
+from portfolio.fidelity_import import Fill
 from scoring.entry_signal import STOP_MULTIPLE
 from ui import personal_data
 from ui.style import signed
@@ -25,6 +26,26 @@ def stop_comparison(trades: list[RoundTrip]) -> tuple[int, float, float]:
     return (
         len(past), sum(-t.pnl for t in past),
         sum((STOP_MULTIPLE - 1) * t.credit for t in past),
+    )
+
+
+def nothing_to_score(fills: list[Fill], match: MatchResult) -> str:
+    """Why loaded activity produced no results, and what to upload instead."""
+    first, last = fills[0].trade_date, fills[-1].trade_date
+    span = f"{first:%b %d}" if first == last else f"{first:%b %d} to {last:%b %d}"
+    if match.unmatched_closes:
+        why = (
+            f"It shows {match.unmatched_closes} contracts ending, but not the sales "
+            "that opened them, so there is no profit or loss to work out."
+        )
+    elif match.still_open:
+        why = f"It shows {match.still_open} contracts sold, and none have ended yet."
+    else:
+        why = "It has no options you sold."
+    return (
+        f"**Your activity is loaded: {len(fills)} option entries, {span}.** {why} "
+        "Download activity again with a longer date range, such as the past 90 "
+        "days, and add it on the Positions tab. Files add up, and overlaps count once."
     )
 
 
@@ -57,8 +78,14 @@ def _table(stats: list[EdgeStats], first: str) -> None:
 
 def render_edge() -> None:
     trades, match = personal_data.matched_history()
-    if not trades or match is None:
-        st.info("Upload your Fidelity activity on the Risk tab to see which of your trades really pay.")
+    if match is None:
+        st.info(
+            "Upload your Fidelity activity on the Positions tab to see which of "
+            "your trades really pay."
+        )
+        return
+    if not trades:
+        st.warning(nothing_to_score(personal_data.fills(), match))
         return
 
     st.markdown("#### By strategy")

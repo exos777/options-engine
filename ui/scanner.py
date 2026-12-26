@@ -358,17 +358,28 @@ def _true_iv_rank(
     return max(0.0, min(100.0, (atm_iv - lo) / (hi - lo) * 100.0))
 
 
-def _resolve_iv_rank(ticker: str, hist_df, atm_iv: float) -> tuple[float, str]:
+def _resolve_iv_rank(
+    ticker: str, hist_df, atm_iv: float, now: Optional[datetime] = None,
+) -> tuple[float, str]:
     """
     Record today's ATM IV, then return (rank, source): the true IV rank
     when enough history is stored, else the realised-vol proxy.
+
+    Quotes left over after the close give unreliable IVs, so nothing is
+    recorded then, and stored weekend readings are ignored.
     """
-    today = date.today()
+    now = now or datetime.now(_MARKET_TZ)
+    today = now.date()
+    market_open = now.weekday() < 5 and _MARKET_OPEN <= now.time() < _MARKET_CLOSE
     history: list[float] = []
     try:
         since = today - timedelta(days=_IV_HISTORY_LOOKBACK_DAYS)
-        history = [v for d, v in store.iv_history(ticker, since) if d != today]
-        store.record_iv(ticker, today, atm_iv)
+        history = [
+            v for d, v in store.iv_history(ticker, since)
+            if d != today and d.weekday() < 5
+        ]
+        if market_open:
+            store.record_iv(ticker, today, atm_iv)
     except Exception:  # noqa: BLE001 — storage is best-effort for scans
         pass
     rank = _true_iv_rank(history, atm_iv)

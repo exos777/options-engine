@@ -325,19 +325,46 @@ def test_true_iv_rank_places_current_iv_in_its_range():
     assert _true_iv_rank([0.30] * 21, atm_iv=0.30) == 50.0
 
 
+def _calm_history():
+    return pd.DataFrame({"Close": [100 + (i % 3) * 0.1 for i in range(60)]})
+
+
+def _weekdays_before(day, count):
+    out = []
+    while len(out) < count:
+        day -= timedelta(days=1)
+        if day.weekday() < 5:
+            out.append(day)
+    return out
+
+
 def test_resolve_iv_rank_records_and_switches_to_true_rank():
-    close = pd.Series([100 + (i % 3) * 0.1 for i in range(60)])
-    df = pd.DataFrame({"Close": close})
-
-    rank, source = _resolve_iv_rank("ZZZ", df, 0.30)
+    now = datetime(2026, 12, 22, 11, 0, tzinfo=_MARKET_TZ)      # a Tuesday
+    df = _calm_history()
+    _, source = _resolve_iv_rank("ZZZ", df, 0.30, now)
     assert source == "rv"
-    assert store.iv_history("ZZZ", date.today()) == [(date.today(), 0.30)]
-
-    for i in range(1, 21):
-        store.record_iv("ZZZ", date.today() - timedelta(days=i), 0.20 + i * 0.01)
-    rank, source = _resolve_iv_rank("ZZZ", df, 0.30)
+    assert store.iv_history("ZZZ", now.date()) == [(now.date(), 0.30)]
+    for i, d in enumerate(_weekdays_before(now.date(), 20), start=1):
+        store.record_iv("ZZZ", d, 0.20 + i * 0.01)
+    rank, source = _resolve_iv_rank("ZZZ", df, 0.30, now)
     assert source == "iv"
     assert rank == pytest.approx((0.30 - 0.21) / (0.40 - 0.21) * 100)
+
+
+def test_closed_market_readings_are_neither_saved_nor_used():
+    df = _calm_history()
+    saturday = datetime(2026, 12, 26, 12, 0, tzinfo=_MARKET_TZ)
+    evening = datetime(2026, 12, 22, 18, 0, tzinfo=_MARKET_TZ)
+    for now in (saturday, evening):
+        _resolve_iv_rank("ZZZ", df, 1.85, now)
+    assert store.iv_history("ZZZ", date(2026, 1, 1)) == []
+
+    monday = datetime(2026, 12, 28, 11, 0, tzinfo=_MARKET_TZ)
+    for i, d in enumerate(_weekdays_before(monday.date(), 20)):
+        store.record_iv("ZZZ", d, 0.20 + i * 0.01)
+    clean = _resolve_iv_rank("ZZZ", df, 0.30, monday)
+    store.record_iv("ZZZ", saturday.date(), 1.85)               # saved by an older version
+    assert _resolve_iv_rank("ZZZ", df, 0.30, monday) == clean
 
 
 # ── upcoming earnings ───────────────────────────

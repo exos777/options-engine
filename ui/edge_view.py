@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from html import escape
+
 import pandas as pd
 import streamlit as st
 
 from portfolio.edge import (
     MIN_SAMPLE, EdgeStats, MatchResult, RoundTrip, breakdown, dte_bucket, summarize,
 )
+from portfolio.edge_rules import rules, stop_comparison
 from portfolio.fidelity_import import Fill
 from scoring.entry_signal import STOP_MULTIPLE
 from ui import personal_data
@@ -16,16 +19,24 @@ from ui.style import signed
 _STRATEGIES = ["Day-trade CSP", "Wheel CSP", "Covered call"]
 
 
-def stop_comparison(trades: list[RoundTrip]) -> tuple[int, float, float]:
-    """
-    (trades past the stop, what they lost, what a clean fill at the stop
-    would have lost). A trade is past the stop when it was bought back for
-    more than STOP_MULTIPLE × its credit.
-    """
-    past = [t for t in trades if t.credit > 0 and t.debit > STOP_MULTIPLE * t.credit]
-    return (
-        len(past), sum(-t.pnl for t in past),
-        sum((STOP_MULTIPLE - 1) * t.credit for t in past),
+def _render_rules(trades: list[RoundTrip]) -> None:
+    st.markdown("#### What your own trades say")
+    found = rules(trades, STOP_MULTIPLE)
+    if not found:
+        st.info(f"Nothing stands out yet in {len(trades)} closed trades.")
+        return
+    for r in found:
+        st.markdown(
+            f'<div class="desk-card"><div class="desk-top">'
+            f'<span class="desk-main">{escape(r.title)}</span>'
+            f'<span class="desk-sub">{escape(r.evidence)}</span></div>'
+            f'<div class="desk-why" style="margin-bottom:0">{escape(r.detail)}</div></div>',
+            unsafe_allow_html=True,
+        )
+    st.caption(
+        f"From {len(trades)} trades closed {min(t.closed for t in trades):%b %d, %Y} "
+        f"to {max(t.closed for t in trades):%b %d, %Y}. These describe the past. "
+        "They aren't a tested edge."
     )
 
 
@@ -88,6 +99,7 @@ def render_edge() -> None:
         st.warning(nothing_to_score(personal_data.fills(), match))
         return
 
+    _render_rules(trades)
     st.markdown("#### By strategy")
     _table(breakdown(trades, lambda t: t.strategy), "Strategy")
 
@@ -105,8 +117,10 @@ def render_edge() -> None:
     c[2].metric("Average win", f"${total.avg_win:,.0f}")
     c[3].metric("Average loss", f"${total.avg_loss:,.0f}")
 
-    n, lost, capped = stop_comparison(mine)
-    if n:
+    # Same-day puts have this as a rule above. A call's loss is partly the
+    # stock's gain, so a stop comparison would mislead there.
+    n, lost, capped = stop_comparison(mine, STOP_MULTIPLE)
+    if n and chosen == "Wheel CSP":
         st.warning(
             f"**{n} trades were bought back for more than {STOP_MULTIPLE:g}× the "
             f"credit.** They lost ${lost:,.0f}. Clean fills at the stop would have "

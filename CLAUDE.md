@@ -289,6 +289,18 @@ and compares by strategy, ticker and DTE. Under 20 trades is labelled
 loaded file has no finished trade, the tab says what it did load and that
 a longer date range is needed; "upload" is only for when nothing is loaded.
 
+`portfolio/edge_rules.py` puts up to three plain rules at the top: same-day
+puts bought back past the 2× stop, the put ticker that cost the most, and the
+days-out window that paid best per dollar of collateral per day held. Each
+rule shows its trade count, says "Early sign" under 20, and says when one
+trade made the difference. The same file gives your record per ticker, shown
+on Day Trade (same-day puts) and Wheel (wheel puts, covered calls). Assigned
+puts count premium only, so say so wherever windows are compared.
+
+Fidelity file quirks handled in the parser: a cancelled trade removes its
+original, a trade listed as both settled and "Processing" counts once, and an
+assignment dated a day apart in two layouts counts once.
+
 ## Privacy
 
 The repo is public. Never commit account data, real trades or P&L, not
@@ -345,6 +357,7 @@ App must always answer:
 - `portfolio/fidelity_import.py` — Fidelity activity and positions parsers
 - `portfolio/shorts.py` — short options per account, trading week, shares free for calls
 - `portfolio/edge.py` — trade matching and results by strategy
+- `portfolio/edge_rules.py` — plain rules and per-ticker record from your trades
 - `portfolio/household.py` — household caps and contract sizing
 - `portfolio/day_pnl.py` — today's trades, loss limit
 - `scoring/roll_events.py` — earnings / IV-event awareness for rolls (event move, event-adjusted credit)

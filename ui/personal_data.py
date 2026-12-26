@@ -18,7 +18,8 @@ from typing import Optional
 import streamlit as st
 
 from data import store
-from portfolio.edge import MatchResult, RoundTrip, edge_scores, group_trades, match_round_trips
+from portfolio.edge import EdgeStats, MatchResult, RoundTrip, edge_scores, group_trades, match_round_trips
+from portfolio.edge_rules import records
 from portfolio.fidelity_import import (
     Fill, Holding, merge_fills, parse_activity, parse_positions, positions_date,
 )
@@ -224,13 +225,9 @@ def matched_history() -> tuple[list[RoundTrip], Optional[MatchResult]]:
     return group_trades(result.trips), result
 
 
-def pnl_by_ticker(strategy: str) -> dict[str, float]:
-    """Your closed option P&L per ticker, from the activity files."""
-    out: dict[str, float] = {}
-    for t in matched_history()[0]:
-        if t.strategy == strategy:
-            out[t.ticker] = out.get(t.ticker, 0.0) + t.pnl
-    return out
+def my_records(strategy: str) -> dict[str, EdgeStats]:
+    """Your closed trades per ticker, from the activity files."""
+    return records(matched_history()[0], strategy)
 
 
 def history_scores(strategy: str) -> dict[str, float]:

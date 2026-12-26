@@ -19,6 +19,7 @@ import streamlit as st
 from data import store
 from indicators.support_resistance import find_support_resistance
 from indicators.technical import calculate_full_indicators
+from portfolio.edge_rules import record_text
 from portfolio.household import max_contracts
 from portfolio.shorts import call_room, trading_week
 from scoring.opportunity import (
@@ -110,9 +111,9 @@ _COLUMNS = {
     "Max risk / contract": st.column_config.NumberColumn(
         format="$%,.0f", help="Loss if the stock went to zero.",
     ),
-    "Your P&L so far": st.column_config.NumberColumn(
-        format="$%,.0f", help="Closed trades of this kind in your activity files. "
-        "Option premium only.",
+    "Your record": st.column_config.TextColumn(
+        help="Your closed trades of this kind in your activity files. Option "
+        "premium only. \"Few\" means under 20 trades, too few to trust.",
     ),
     "Buy back at": st.column_config.NumberColumn(format="$%.2f", help="50% profit."),
 }
@@ -120,12 +121,16 @@ _COLUMNS = {
 
 def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[Optional[int], str, str]]) -> None:
     table = []
-    pnl = personal_data.pnl_by_ticker("Wheel CSP" if side == "put" else "Covered call")
+    mine = personal_data.my_records("Wheel CSP" if side == "put" else "Covered call")
     for score, d in rows:
         p: WeeklyPick = d["result"].pick
         n, why, where = sizes.get(p.ticker, (None, "", ""))
         row = {
-            "Ticker": p.ticker, "Score": score, "Stock": p.price,
+            "Ticker": p.ticker, "Score": score,
+            **({"Your record": (
+                record_text(mine[p.ticker]) if p.ticker in mine else "none yet"
+            )} if mine else {}),
+            "Stock": p.price,
             "Strike": p.strike, "Expires": p.expiration, "DTE": p.dte,
             "Bid": p.bid, "Contracts": n,
             "Annualized %": p.annualized * 100,
@@ -136,8 +141,6 @@ def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[Opti
         }
         if side == "put":
             row["Max risk / contract"] = p.max_risk
-        if pnl:
-            row["Your P&L so far"] = pnl.get(p.ticker)
         row["Account"] = where
         row["Contracts limited by"] = why
         table.append(row)

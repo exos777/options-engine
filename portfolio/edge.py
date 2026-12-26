@@ -133,6 +133,7 @@ def match_round_trips(fills: Iterable[Fill]) -> MatchResult:
     """
     result = MatchResult()
     lots: dict[tuple, deque[_Lot]] = defaultdict(deque)
+    long: dict[tuple, int] = defaultdict(int)       # contracts you bought
 
     ordered = sorted(
         fills,
@@ -143,6 +144,7 @@ def match_round_trips(fills: Iterable[Fill]) -> MatchResult:
         key = (f.account, f.symbol)
         if f.action in (BTO, STC):
             result.long_option_fills += 1
+            long[key] += f.contracts if f.action == BTO else -f.contracts
             continue
         if f.action == STO:
             lots[key].append(_Lot(f.trade_date, f.contracts, f.amount / f.contracts))
@@ -166,6 +168,10 @@ def match_round_trips(fills: Iterable[Fill]) -> MatchResult:
             remaining -= n
             if lot.contracts == 0:
                 queue.popleft()
+        if f.action == EXPIRED and long[key] > 0:
+            used = min(remaining, long[key])        # a bought option expiring
+            long[key] -= used
+            remaining -= used
         result.unmatched_closes += remaining
 
     result.still_open = sum(lot.contracts for q in lots.values() for lot in q)

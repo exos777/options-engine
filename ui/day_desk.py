@@ -24,6 +24,8 @@ import streamlit as st
 from data import store
 from indicators.intraday import IntradayView, build_intraday_view
 from portfolio.day_pnl import DayBook, OpenDayTrade, build_day_book, loss_limit_hit
+from portfolio.edge import EdgeStats
+from portfolio.edge_rules import record_text
 from portfolio.household import HouseholdReport, max_contracts
 from portfolio.models import Trade, TradeAction
 from scoring.entry_signal import (
@@ -42,6 +44,7 @@ from ui.scanner import (
 )
 from ui.style import AMBER, GREEN, GREY, RED, SIGNAL_COLOR, cell, pill, signed
 
+_STRATEGY = "Day-trade CSP"
 SHORTLIST = 10
 MARKET_TICKERS = ("QQQ", "SPY", "SMH")
 _SETTINGS_KEY = "day.settings"
@@ -356,7 +359,7 @@ def _sold_form(
 def _render_card(
     row: ScanRow, res: SignalResult, score: OpportunityScore,
     view: Optional[IntradayView], contracts: int,
-    household: Optional[HouseholdReport], scan_stale: bool,
+    household: Optional[HouseholdReport], scan_stale: bool, mine: str = "",
 ) -> None:
     n = contracts
     assignment = (row.strike or 0) * 100 * n
@@ -404,7 +407,7 @@ def _render_card(
         f'<span style="color:{chg_color}">{row.change_pct:+.1%}</span>, '
         f"strike {row.distance_pct:.1%} below</span>{tag}</div>"
         f'<div class="desk-why">{escape(reason)}</div>'
-        f'<div class="desk-grid">{grid}</div>{checks}</div>',
+        f'<div class="desk-grid">{grid}</div>{checks}{_mine_html(mine)}</div>',
         unsafe_allow_html=True,
     )
     left, right = st.columns([5, 1.2])
@@ -417,7 +420,23 @@ def _render_card(
         )
 
 
-def _render_line(row: ScanRow, res: SignalResult, score: OpportunityScore) -> None:
+def _my_record(mine: dict[str, EdgeStats], ticker: str) -> str:
+    """Your own same-day results on this ticker; "" when none are loaded."""
+    if not mine:
+        return ""
+    s = mine.get(ticker)
+    return record_text(s, _STRATEGY) if s else "no same-day puts on this one yet"
+
+
+def _mine_html(text: str) -> str:
+    if not text:
+        return ""
+    return f'<div class="desk-sub" style="margin-top:8px"><b>You:</b> {escape(text)}</div>'
+
+
+def _render_line(
+    row: ScanRow, res: SignalResult, score: OpportunityScore, mine: str = "",
+) -> None:
     """One line for a setup with nothing to do yet."""
     st.markdown(
         f'<div class="desk-line">{pill(res.signal.value, SIGNAL_COLOR[res.signal.value])}'
@@ -425,7 +444,9 @@ def _render_line(row: ScanRow, res: SignalResult, score: OpportunityScore) -> No
         f'<span class="desk-sub">${row.price:,.2f} {row.change_pct:+.1%}, '
         f"${row.strike:g} put at ${row.bid:.2f}, score {score.score:.0f}</span>"
         f'<span class="desk-main" style="font-size:14px;font-weight:400">'
-        f"{escape(res.reason)}</span></div>",
+        f"{escape(res.reason)}</span>"
+        + (f'<span class="desk-sub"><b>You:</b> {escape(mine)}</span>' if mine else "")
+        + "</div>",
         unsafe_allow_html=True,
     )
 
@@ -467,12 +488,18 @@ def _render_detail(
         )
 
 
-def _render_table(rows: list[tuple[ScanRow, OpportunityScore]]) -> None:
+def _render_table(
+    rows: list[tuple[ScanRow, OpportunityScore]], mine: dict[str, EdgeStats],
+) -> None:
     good = [(r, s) for r, s in rows if r.tradeable]
     st.markdown("#### Full scan")
     st.dataframe(
         pd.DataFrame([{
-            "Ticker": r.ticker, "Score": s.score, "Stock": r.price,
+            "Ticker": r.ticker, "Score": s.score,
+            **({"Your record": (
+                record_text(mine[r.ticker]) if r.ticker in mine else "none yet"
+            )} if mine else {}),
+            "Stock": r.price,
             "Chg %": r.change_pct * 100, "IV %": r.atm_iv * 100,
             "Strike": r.strike, "Expires": r.expiration, "OTM %": r.distance_pct * 100,
             "Bid": r.bid, "Ask": r.ask, "Spread %": r.spread_pct * 100,
@@ -531,7 +558,8 @@ def _live_block(dp, settings: dict) -> None:
         return
     scanned_at: datetime = st.session_state["scanner_scanned_at"]
     apply_iv_floor(rows, settings["min_iv_rank"])
-    history = personal_data.history_scores("Day-trade CSP")
+    history = personal_data.history_scores(_STRATEGY)
+    mine = personal_data.my_records(_STRATEGY)
     household = personal_data.household()
     scored = sorted(
         ((r, score_row(r, changes, history, settings["weights"])) for r in rows),
@@ -565,10 +593,11 @@ def _live_block(dp, settings: dict) -> None:
             _render_card(
                 r, res, s, views.get(r.ticker), settings["contracts"], household,
                 scan_stale=now - scanned_at > _SCAN_STALE,
+                mine=_my_record(mine, r.ticker),
             )
         else:
-            _render_line(r, res, s)
-    _render_table(scored)
+            _render_line(r, res, s, _my_record(mine, r.ticker))
+    _render_table(scored, mine)
 
 
 def render_day_desk(dp, live: bool = True) -> None:

@@ -31,6 +31,8 @@ from typing import Optional
 # "-AMD261127P425", "IBIT261224C27.5"
 _OCC = re.compile(r"^-?([A-Z][A-Z.]*?)\d?(\d{2})(\d{2})(\d{2})([CP])(\d+(?:\.\d+)?)$")
 _AS_OF = re.compile(r"as of (\d{4}-\d{2}-\d{2})", re.I)
+# "SELL CANCEL OPENING TRANSACTION CXL …" takes back an earlier trade
+_CANCEL = re.compile(r"^(SELL|BUY) CANCEL\b", re.I)
 _CASH = re.compile(r"^(SPAXX|FDRXX|FCASH|FZFXX|CORE|CASH)\b", re.I)
 
 STO, BTC, BTO, STC = "STO", "BTC", "BTO", "STC"
@@ -61,9 +63,12 @@ class Fill:
     def identity(self) -> tuple:
         """
         Used to spot overlapping exports. The amount is left out: Fidelity's
-        two layouts round fees differently, so it can be a cent apart.
+        two layouts round fees differently, so it can be a cent apart. An
+        expiration or assignment goes by its expiration date, because one
+        layout dates some assignments a day earlier than the other.
         """
-        return (self.trade_date, self.account, self.action, self.symbol,
+        ended = self.action in (EXPIRED, ASSIGNED)
+        return (self.symbol.expiration if ended else self.trade_date, self.account, self.action, self.symbol,
                 self.contracts, self.price)
 
 
@@ -191,12 +196,18 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
         )
     out = ActivityImport()
     parsed: list[Fill] = []
+    pending: list[bool] = []                 # row still marked "Processing"
+    cancelled: list[Fill] = []
     for row in rows:
         when = _date(row.get("Run Date") or row.get("Date"))
         if when is None:
             continue                         # footer / disclaimer
         action_text = row.get("Action") or row.get("Activity Description") or ""
-        action = _classify(action_text.strip())
+        action_text = action_text.strip()
+        cancel = bool(_CANCEL.match(action_text))
+        action = _classify(_CANCEL.sub(
+            lambda m: "SOLD" if m[1].upper() == "SELL" else "BOUGHT", action_text,
+        ))
         if action is None:
             out.skipped += 1
             continue
@@ -210,7 +221,7 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
             when = date.fromisoformat(posted.group(1)) if posted else min(
                 when, symbol.expiration,
             )
-        parsed.append(Fill(
+        fill = Fill(
             trade_date=when,
             account=_account(row.get("Account") or account or "Fidelity"),
             action=action,
@@ -218,7 +229,27 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
             contracts=contracts,
             price=_num(row.get("Price ($)", row.get("Price"))),
             amount=_num(row.get("Amount ($)", row.get("Amount"))),
-        ))
+        )
+        if cancel:
+            cancelled.append(fill)
+            continue
+        parsed.append(fill)
+        cash = row.get("Cash Balance ($)", row.get("Cash Balance"))
+        pending.append(str(cash or "").strip() == "Processing")
+    # A trade can be listed twice while it settles: once done, once pending.
+    settled = {f.identity for f, p in zip(parsed, pending) if not p}
+    parsed = [f for f, p in zip(parsed, pending) if not (p and f.identity in settled)]
+    for c in cancelled:
+        undone = next((
+            f for f in parsed
+            if (f.account, f.action, f.symbol, f.contracts, f.price)
+            == (c.account, c.action, c.symbol, c.contracts, c.price)
+            and f.trade_date <= c.trade_date
+        ), None)
+        if undone is None:
+            out.unreadable.append(f"Cancelled trade with no original: {c.symbol.ticker}")
+        else:
+            parsed.remove(undone)
     # Exports list the newest row first.
     parsed.reverse()
     out.fills = [replace(f, seq=i) for i, f in enumerate(parsed)]

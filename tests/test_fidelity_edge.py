@@ -1,17 +1,18 @@
 """Fidelity import → matched trades → edge stats. Fixtures are invented."""
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from portfolio.edge import (
-    breakdown, edge_scores, group_trades, match_round_trips, summarize,
+    RoundTrip, breakdown, edge_scores, group_trades, match_round_trips, summarize,
 )
 from portfolio.fidelity_import import (
-    merge_fills, parse_activity, parse_positions, parse_symbol,
+    OptionSymbol, merge_fills, parse_activity, parse_positions, parse_symbol,
 )
-from ui.edge_view import nothing_to_score, stop_comparison
+from portfolio.edge_rules import record_text, records, rules, stop_comparison
+from ui.edge_view import nothing_to_score
 
 HEAD = (
     "\ufeff\n\nRun Date,Action,Symbol,Description,Type,Price ($),Quantity,"
@@ -114,7 +115,7 @@ def test_stats_and_scores():
     assert {b.label for b in breakdown(trades, lambda t: t.ticker)} == {"AAA"}
     # One losing trade nudges below neutral; it doesn't zero the ticker.
     assert 45 < edge_scores(trades, "Day-trade CSP")["AAA"] < 50
-    n, lost, capped = stop_comparison(trades)
+    n, lost, capped = stop_comparison(trades, 2)
     assert (n, lost, capped) == (1, pytest.approx(1104), pytest.approx(397))
 
 
@@ -136,3 +137,67 @@ def test_positions_export():
     assert p.holdings[0].is_cash and p.holdings[0].value == 50_000
     assert p.holdings[1].avg_cost == 80
     assert p.holdings[3].option.strike == 400 and p.holdings[3].quantity == -2
+
+
+def _trip(ticker, credit, debit, n=1, dte=0, held=0, outcome="closed", day=1):
+    opened = date(2026, 3, day)
+    return RoundTrip(
+        "A", OptionSymbol(ticker, opened + timedelta(days=dte), "put", 100.0), n,
+        opened, opened + timedelta(days=held), credit, debit, outcome,
+    )
+
+
+def test_a_loser_made_by_one_trade_says_keep_it_small():
+    trades = [_trip("AAA", 100, 20) for _ in range(6)] + [_trip("AAA", 500, 3000)]
+    stop, ticker = rules(trades, 2)
+    assert "1 of 7" in stop.detail and stop.evidence.startswith("Early sign")
+    assert ticker.title == "Keep AAA same-day puts small"
+    assert "without it you'd be at +$480" in ticker.detail
+    steady = [_trip("BBB", 100, 150) for _ in range(6)]
+    assert rules(steady, 2)[0].title == "Stop selling BBB same-day puts"
+
+
+def test_days_out_rule_needs_samples_and_adjusts_for_time_held():
+    short = [_trip("AAA", 20, 0, dte=1, held=1, outcome="expired") for _ in range(20)]
+    week = [_trip("AAA", 300, 0, dte=5, held=5, outcome="assigned") for _ in range(20)]
+    r, = rules(short + week, 2)
+    assert r.title == "Favor puts at 3–7 DTE over 1–2 DTE"
+    assert "20 of the 3–7 DTE puts were assigned" in r.detail
+    assert not rules(short[:19] + week, 2)
+    # Three times the credit over three times the days is the same rate.
+    same = [_trip("AAA", 60, 0, dte=5, held=5, outcome="expired") for _ in range(20)]
+    assert not rules(short + same, 2)
+
+
+def test_record_flags_small_samples():
+    r = records([_trip("AAA", 100, 300)], "Day-trade CSP")["AAA"]
+    assert record_text(r, "Day-trade CSP") == (
+        "1 same-day put, 0% wins, −$200, worst −$200 (few trades)"
+    )
+
+
+ATP_HEAD = "Date,Activity Description,Symbol,Quantity,Price,Amount,Account,Cash Balance\n"
+
+
+def test_cancelled_and_still_settling_rows_do_not_count_twice():
+    sold = "Mar-4-2026,YOU SOLD OPENING TRANSACTION,AAA260313C105,-3,1.00,299.00,IRA,{}\n"
+    cancel = "Mar-5-2026,SELL CANCEL OPENING TRANSACTION CXL,AAA260313C105,3,1.00,-299.00,IRA,1\n"
+    assert parse_activity(ATP_HEAD + cancel + sold.format("1")).fills == []
+    twice = ATP_HEAD + sold.format("Processing") + sold.format("1")
+    assert len(parse_activity(twice).fills) == 1
+    both_pending = ATP_HEAD + sold.format("Processing") * 2
+    assert len(parse_activity(both_pending).fills) == 2
+
+
+def test_assignment_dated_a_day_apart_counts_once():
+    row = "{},ASSIGNED{},AAA260313P100,2,--,--,IRA,1\n"
+    a = parse_activity(ATP_HEAD + row.format("Mar-13-2026", "")).fills
+    b = parse_activity(ATP_HEAD + row.format("Mar-12-2026", " as of 2026-03-12")).fills
+    assert a[0].trade_date != b[0].trade_date and len(merge_fills([a, b])) == 1
+
+
+def test_a_bought_option_expiring_is_not_an_unmatched_close():
+    text = (ATP_HEAD + "Mar-13-2026,EXPIRED CALL,AAA260313C100,5,--,--,IRA,1\n"
+            "Mar-13-2026,YOU BOUGHT OPENING TRANSACTION,AAA260313C100,5,1.00,-500,IRA,1\n")
+    r = match_round_trips(parse_activity(text).fills)
+    assert r.unmatched_closes == 0 and not r.trips

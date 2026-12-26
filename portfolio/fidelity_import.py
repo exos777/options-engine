@@ -59,9 +59,12 @@ class Fill:
 
     @property
     def identity(self) -> tuple:
-        """Everything but file order — used to spot overlapping exports."""
+        """
+        Used to spot overlapping exports. The amount is left out: Fidelity's
+        two layouts round fees differently, so it can be a cent apart.
+        """
         return (self.trade_date, self.account, self.action, self.symbol,
-                self.contracts, self.price, self.amount)
+                self.contracts, self.price)
 
 
 @dataclass
@@ -128,6 +131,11 @@ def _date(raw) -> Optional[date]:
         except ValueError:
             continue
     return None
+
+
+def _account(raw) -> str:
+    """'IRA-1 *1234' and 'IRA-1' are one account in two layouts."""
+    return re.sub(r"\s*\*\d+$", "", str(raw or "").strip())
 
 
 def _table(text: str, starts: tuple[str, ...]) -> list[dict]:
@@ -204,7 +212,7 @@ def parse_activity(text: str, account: str = "") -> ActivityImport:
             )
         parsed.append(Fill(
             trade_date=when,
-            account=(row.get("Account") or account or "Fidelity").strip(),
+            account=_account(row.get("Account") or account or "Fidelity"),
             action=action,
             symbol=symbol,
             contracts=contracts,
@@ -242,6 +250,11 @@ def merge_fills(batches: list[list[Fill]]) -> list[Fill]:
 # Positions
 # ---------------------------------------------------------------------------
 
+def positions_date(as_of: str) -> Optional[date]:
+    """The day of an "as of" stamp such as 'Dec-26-2026 11:33 a.m ET'."""
+    return _date(as_of.split(" ")[0]) if as_of else None
+
+
 def parse_positions(text: str) -> PositionsImport:
     """Holdings (stock, funds, cash, options) from a positions export."""
     rows = _table(text, ("Account number", "Account Number", "Symbol,"))
@@ -261,7 +274,7 @@ def parse_positions(text: str) -> PositionsImport:
     for raw in rows:
         row = {(k or "").strip().lower(): v for k, v in raw.items() if k}
         symbol = str(row.get("symbol") or "").strip()
-        account = str(row.get("account name") or row.get("account") or "").strip()
+        account = _account(row.get("account name") or row.get("account"))
         if not symbol or not account:
             continue
         value = _num(row.get("current value", row.get("value")))

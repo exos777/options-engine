@@ -206,8 +206,8 @@ three picks (Safe / Balanced / Premium) and explains the event instead.
 
 ## Tabs
 
-Day Trade | Wheel (Weekly puts / Covered calls / One ticker in depth) |
-Manage & Roll | Risk | My Edge. Day trades and the wheel have different
+Risk | Day Trade | Wheel (Weekly puts / Covered calls / One ticker in
+depth) | Manage & Roll | My Edge. Risk is the home tab. Day trades and the wheel have different
 rules: never apply one side's filters to the other. There is no Journal
 tab: the trader removed it, so don't add one back.
 
@@ -248,6 +248,25 @@ filters above for this tab only:
 - Credits use the bid. Adding at a higher price is flagged.
 - Thresholds and weights are unvalidated starting points, not a tested
   edge. Say so wherever they are explained.
+
+## Uploaded Positions Drive Wheel and Roll
+
+The trader uploads Fidelity positions and activity once, on the Risk tab
+(one box, either file, either layout). `portfolio/shorts.py` reads them:
+
+- Manage & Roll opens on a dropdown of short options expiring this week,
+  one line per ACCOUNT, sorted by assignment value (strike × 100 ×
+  contracts), largest selected. "This week" runs through Friday; from
+  Friday's close it means the coming week. "Show later expirations" lists
+  the rest, and "Type one in myself" keeps the manual form.
+- Picking one fills the form: premium from the positions file, cost basis
+  from that account's shares, sold date from activity.
+- Covered calls count free 100-share lots inside each account and use the
+  highest average cost among them. Calls expiring this week can count as
+  gone.
+- A call below cost with no roll shows NO GOOD ROLL with the dollar loss,
+  never a confident ASSIGN.
+- Activity newer than the positions file raises a warning.
 
 ## Weekly Wheel Scan
 
@@ -322,6 +341,7 @@ App must always answer:
 - `scoring/opportunity.py` — seven-factor ranking score
 - `scoring/weekly.py` — best weekly put or call per ticker
 - `portfolio/fidelity_import.py` — Fidelity activity and positions parsers
+- `portfolio/shorts.py` — short options per account, trading week, shares free for calls
 - `portfolio/edge.py` — trade matching and results by strategy
 - `portfolio/household.py` — household caps and contract sizing
 - `portfolio/day_pnl.py` — today's trades, loss limit

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from portfolio.fidelity_import import Holding
+from portfolio.shorts import is_fund
 
 DEFAULT_WHEEL_CAP = 0.10      # all short-put obligations ÷ household
 DEFAULT_TICKER_CAP = 0.03     # one ticker's obligation ÷ household
@@ -46,6 +47,7 @@ class TickerRisk:
     short_calls: int = 0          # contracts
     cost: float = 0.0             # total $ basis of the shares, where known
     costed_shares: float = 0.0
+    uncovered_lots: int = 0       # 100-share lots with no call, account by account
 
     @property
     def avg_cost(self) -> Optional[float]:
@@ -53,13 +55,6 @@ class TickerRisk:
         if self.shares > 0 and abs(self.costed_shares - self.shares) < 0.01:
             return self.cost / self.shares
         return None
-
-    @property
-    def uncovered_lots(self) -> int:
-        """100-share lots with no call written against them (0 for funds)."""
-        if len(self.ticker) == 5 and self.ticker.endswith("X"):
-            return 0                 # mutual funds (FXAIX) have no options
-        return max(int(self.shares // 100) - self.short_calls, 0)
 
 
 @dataclass
@@ -156,6 +151,12 @@ def build_household(
                 t.short_calls += n
                 calls[(h.account, h.ticker)] += n
 
+    for (acct, ticker), n in shares.items():
+        if not is_fund(ticker):
+            tickers[ticker].uncovered_lots += max(
+                int(n // 100) - calls[(acct, ticker)], 0,
+            )
+
     return HouseholdReport(
         total=sum(a.value for a in accounts.values()),
         accounts=sorted(accounts.values(), key=lambda a: -a.value),
@@ -176,6 +177,7 @@ class SizeCheck:
     contracts: int            # most that fit every limit
     limit: str                # which limit binds
     assignment_each: float    # cash per contract
+    account: str = ""         # the account with the most free cash
 
 
 def max_contracts(
@@ -197,4 +199,7 @@ def max_contracts(
         "account cash": max((a.free_cash for a in pool), default=0.0),
     }
     limit = min(rooms, key=lambda k: rooms[k])
-    return SizeCheck(max(int(rooms[limit] // each), 0), limit, each)
+    best = max(pool, key=lambda a: a.free_cash, default=None)
+    return SizeCheck(
+        max(int(rooms[limit] // each), 0), limit, each, best.account if best else "",
+    )

@@ -533,8 +533,8 @@ hist_df = st.session_state.get("hist_df")
 full_ind = st.session_state.get("full_ind")
 expected_move: float = st.session_state.get("expected_move", 0.0)
 
-tab_day, tab_wheel, tab_position, tab_risk, tab_edge = st.tabs([
-    "Day Trade", "Wheel", "Manage & Roll", "Risk", "My Edge",
+tab_risk, tab_day, tab_wheel, tab_position, tab_edge = st.tabs([
+    "Risk", "Day Trade", "Wheel", "Manage & Roll", "My Edge",
 ])
 
 with tab_day:

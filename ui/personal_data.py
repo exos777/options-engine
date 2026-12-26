@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import date
 from typing import Optional
 
 import streamlit as st
 
 from data import store
 from portfolio.edge import MatchResult, RoundTrip, edge_scores, group_trades, match_round_trips
-from portfolio.fidelity_import import merge_fills, parse_activity, parse_positions
+from portfolio.fidelity_import import (
+    Fill, Holding, merge_fills, parse_activity, parse_positions, positions_date,
+)
 from portfolio.household import (
     DEFAULT_TICKER_CAP, DEFAULT_WHEEL_CAP, HouseholdReport, build_household,
 )
@@ -132,18 +135,61 @@ def accounts() -> tuple[list[str], str]:
     return _accounts_and_stamp(text) if text else ([], "")
 
 
+def add_file(name: str, account: str, text: str) -> str:
+    """Store a Fidelity export of either kind; says what it turned out to be."""
+    try:
+        found = len(parse_positions(text).holdings)
+    except ValueError:
+        try:
+            return f"{name}: activity, {add_activity(name, account, text)} option trades"
+        except ValueError as exc:
+            if "No option trades" in str(exc):
+                raise
+            raise ValueError("not a Fidelity positions or activity download") from exc
+    set_positions(text)
+    return f"{name}: positions, {found} holdings"
+
+
+def _excluded(names: list[str]) -> list[str]:
+    exclude = risk_settings()["exclude"]
+    if exclude is None:
+        return [a for a in names if a.startswith("529")]
+    return exclude
+
+
+def holdings() -> tuple[list[Holding], str]:
+    """(every position in the accounts you track, the file's date stamp)."""
+    text = _load(_POSITIONS, "")
+    if not text:
+        return [], ""
+    parsed = parse_positions(text)
+    skip = set(_excluded(accounts()[0]))
+    return [h for h in parsed.holdings if h.account not in skip], parsed.as_of
+
+
+def fills() -> list[Fill]:
+    """Option trades from every activity file, oldest first."""
+    return merge_fills(
+        [parse_activity(f["text"], f["account"]).fills for f in activity_files()]
+    )
+
+
+def stale_positions() -> Optional[date]:
+    """The newest trade date, when it is later than the positions file."""
+    day = positions_date(accounts()[1])
+    trades = fills()
+    newest = max((f.trade_date for f in trades), default=None)
+    return newest if day and newest and newest > day else None
+
+
 def household() -> Optional[HouseholdReport]:
     """None until a positions file has been uploaded."""
     text = _load(_POSITIONS, "")
     if not text:
         return None
     s = risk_settings()
-    names, _ = accounts()
-    exclude = s["exclude"]
-    if exclude is None:
-        exclude = [a for a in names if a.startswith("529")]
     return build_household(
-        parse_positions(text).holdings, exclude_accounts=exclude,
+        holdings()[0],
         wheel_cap=s["wheel_cap"], ticker_cap=s["ticker_cap"],
     )
 
@@ -172,13 +218,19 @@ def clear_activity() -> None:
 
 
 def matched_history() -> tuple[list[RoundTrip], Optional[MatchResult]]:
-    files = activity_files()
-    if not files:
+    if not activity_files():
         return [], None
-    result = match_round_trips(merge_fills(
-        [parse_activity(f["text"], f["account"]).fills for f in files]
-    ))
+    result = match_round_trips(fills())
     return group_trades(result.trips), result
+
+
+def pnl_by_ticker(strategy: str) -> dict[str, float]:
+    """Your closed option P&L per ticker, from the activity files."""
+    out: dict[str, float] = {}
+    for t in matched_history()[0]:
+        if t.strategy == strategy:
+            out[t.ticker] = out.get(t.ticker, 0.0) + t.pnl
+    return out
 
 
 def history_scores(strategy: str) -> dict[str, float]:

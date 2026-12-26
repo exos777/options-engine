@@ -77,3 +77,17 @@ def test_a_forgotten_put_carries_over_and_its_close_counts_today():
     assert o.overnight
     assert build_day_book([sold, trade(BTC, 10, 3.0)], TODAY).realized == pytest.approx(-2000)
     assert build_day_book([sold], date(2026, 12, 26)).open == []
+
+
+def test_uploads_are_sorted_by_kind_and_newer_trades_are_flagged():
+    positions = ("Account number,Account name,Symbol,Quantity,Current value\n"
+                 "1,MY IRA,AAA,100,$5000\n\nDate downloaded Dec-21-2026 9:00 a.m ET\n")
+    activity = ("Date,Activity Description,Symbol,Quantity,Price,Amount,Account\n"
+                "Dec-22-2026,YOU SOLD OPENING TRANSACTION,AAA261231C100,-1,1,99,MY IRA\n")
+    assert "positions" in personal_data.add_file("a.csv", "", positions)
+    assert personal_data.stale_positions() is None
+    assert "activity" in personal_data.add_file("b.csv", "", activity)
+    assert personal_data.stale_positions() == TODAY
+    assert [h.ticker for h in personal_data.holdings()[0]] == ["AAA"]
+    with pytest.raises(ValueError, match="not a Fidelity"):
+        personal_data.add_file("c.csv", "", "hello,world\n1,2\n")

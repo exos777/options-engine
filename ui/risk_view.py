@@ -27,21 +27,60 @@ def privacy_note() -> None:
         )
 
 
+def _render_files(names: list[str], as_of: str) -> None:
+    files = personal_data.activity_files()
+    ready = bool(names and files)
+    with st.expander("Your Fidelity files", expanded=not ready):
+        ups = st.file_uploader(
+            "Drop in your positions and activity downloads (CSV)", type="csv",
+            accept_multiple_files=True, key="fidelity_upload",
+            help="The app works out which is which. New positions replace the "
+                 "old ones. Activity files add up, and overlaps count once.",
+        )
+        account = st.text_input(
+            "Account name, only if an activity file covers a single account",
+            key="fidelity_account",
+        )
+        done = st.session_state.setdefault("fidelity_uploads_done", {})
+        fresh = [u for u in ups or [] if u.file_id not in done]
+        for up in fresh:
+            try:
+                done[up.file_id] = personal_data.add_file(
+                    up.name, account, decode(up.getvalue()),
+                )
+            except ValueError as exc:
+                done[up.file_id] = f"{up.name}: not loaded, {exc}"
+            st.toast(done[up.file_id])
+        if fresh:
+            st.rerun()
+        for up in ups or []:
+            note = done[up.file_id]
+            (st.error if "not loaded" in note else st.success)(note)
+        st.caption(
+            f"Positions: {as_of or 'date unknown'}" if names else "Positions: none yet"
+        )
+        st.caption("Activity: " + (", ".join(f["name"] for f in files) or "none yet"))
+        privacy_note()
+        c = st.columns([1, 1, 3])
+        if names and c[0].button("Remove my positions"):
+            personal_data.clear_positions()
+            st.rerun()
+        if files and c[1].button("Remove my activity"):
+            personal_data.clear_activity()
+            st.rerun()
+    newest = personal_data.stale_positions()
+    if newest:
+        st.warning(
+            f"Your activity shows trades on {newest:%b %d}, after this positions "
+            "file. Download positions again so Wheel and Roll match your account."
+        )
+
+
 def render_risk() -> None:
     names, as_of = personal_data.accounts()
-    with st.expander("Positions file and limits", expanded=not names):
-        up = st.file_uploader(
-            "Fidelity positions export (CSV, all accounts)", type="csv", key="risk_upload",
-        )
-        if up is not None and st.session_state.get("risk_upload_id") != up.file_id:
-            try:
-                personal_data.set_positions(decode(up.getvalue()))
-                st.session_state["risk_upload_id"] = up.file_id
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
-        privacy_note()
-        if names:
+    _render_files(names, as_of)
+    if names:
+        with st.expander("Limits and accounts"):
             s = personal_data.risk_settings()
             c = st.columns(2)
             wheel = c[0].slider(
@@ -59,9 +98,6 @@ def render_risk() -> None:
             personal_data.save_risk_settings({
                 "wheel_cap": wheel / 100, "ticker_cap": ticker / 100, "exclude": exclude,
             })
-            if st.button("Remove my positions"):
-                personal_data.clear_positions()
-                st.rerun()
 
     report = personal_data.household()
     if report is None:

@@ -19,7 +19,8 @@ import streamlit as st
 from data import store
 from indicators.support_resistance import find_support_resistance
 from indicators.technical import calculate_full_indicators
-from portfolio.household import HouseholdReport, max_contracts
+from portfolio.household import max_contracts
+from portfolio.shorts import call_room, trading_week
 from scoring.opportunity import (
     combine, market_factor, regime_factor, support_factor,
 )
@@ -109,15 +110,20 @@ _COLUMNS = {
     "Max risk / contract": st.column_config.NumberColumn(
         format="$%,.0f", help="Loss if the stock went to zero.",
     ),
+    "Your P&L so far": st.column_config.NumberColumn(
+        format="$%,.0f", help="Closed trades of this kind in your activity files. "
+        "Option premium only.",
+    ),
     "Buy back at": st.column_config.NumberColumn(format="$%.2f", help="50% profit."),
 }
 
 
-def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[int, str]]) -> None:
+def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[Optional[int], str, str]]) -> None:
     table = []
+    pnl = personal_data.pnl_by_ticker("Wheel CSP" if side == "put" else "Covered call")
     for score, d in rows:
         p: WeeklyPick = d["result"].pick
-        n, why = sizes.get(p.ticker, (None, ""))
+        n, why, where = sizes.get(p.ticker, (None, "", ""))
         row = {
             "Ticker": p.ticker, "Score": score, "Stock": p.price,
             "Strike": p.strike, "Expires": p.expiration, "DTE": p.dte,
@@ -130,6 +136,9 @@ def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[int,
         }
         if side == "put":
             row["Max risk / contract"] = p.max_risk
+        if pnl:
+            row["Your P&L so far"] = pnl.get(p.ticker)
+        row["Account"] = where
         row["Contracts limited by"] = why
         table.append(row)
     st.dataframe(
@@ -196,44 +205,52 @@ def render_weekly_puts(dp) -> None:
 
     def size(p: WeeklyPick):
         if household is None:
-            return None, ""
+            return None, "", ""
         fit = max_contracts(household, p.ticker, p.strike)
-        return fit.contracts, fit.limit
+        return fit.contracts, fit.limit, fit.account
     _results("wheel_puts", "put", size)
 
 
-def _held(household: Optional[HouseholdReport]) -> dict[str, tuple[int, Optional[float]]]:
-    """ticker → (uncovered 100-share lots, average cost)."""
-    if household is not None:
-        return {
-            t.ticker: (t.uncovered_lots, t.avg_cost)
-            for t in household.tickers if t.uncovered_lots > 0
-        }
-    return {}
-
-
 def render_covered_calls(dp) -> None:
-    held = _held(personal_data.household())
-    if not held:
-        st.info(
-            "No uncovered 100-share lots found. Load your positions on the "
-            "Risk tab."
-        )
+    holdings, as_of = personal_data.holdings()
+    if not holdings:
+        st.info("Load your positions on the Risk tab to scan calls on your shares.")
         return
-    share = st.slider(
+    _, friday = trading_week(datetime.now(_MARKET_TZ))
+    c = st.columns(2)
+    share = c[0].slider(
         "Write calls on at most this much of each holding", 10, 100, 50, step=10,
         format="%d%%", help="The rest keeps its full upside.",
     )
-    unknown = [t for t, (_, basis) in held.items() if basis is None]
+    soon = c[1].toggle(
+        "Include shares whose calls expire this week", True,
+        help=f"Counts calls expiring by {friday:%b %d} as gone. Close or let "
+             "them expire before you sell the new one.",
+    )
+    held = call_room(holdings, friday if soon else None)
+    if not held:
+        st.info("Every 100-share lot already has a call on it.")
+        return
+    st.caption(
+        f"From your positions as of {as_of or 'an unknown date'}. Strikes stay above "
+        "your highest average cost across the accounts that hold the shares."
+    )
+    unknown = [t for t, r in held.items() if r.cost is None]
     if unknown:
         st.caption(
             f"No average cost in the file for {', '.join(unknown)}, so the "
             "below-cost check can't run for them. Check the strike yourself."
         )
     if st.button(f"Scan calls on {len(held)} holdings", type="primary"):
-        _run(dp, "wheel_calls", "call", {t: basis for t, (_, basis) in held.items()})
+        _run(dp, "wheel_calls", "call", {t: r.cost for t, r in held.items()})
 
     def size(p: WeeklyPick):
-        lots = held.get(p.ticker, (0, None))[0]
-        return int(lots * share / 100), f"{share}% of {lots} free lots"
+        room = held.get(p.ticker)
+        if room is None:
+            return 0, "no free lots", ""
+        lots = room.free + room.freeing
+        why = f"{share}% of {lots} lots"
+        if room.freeing:
+            why += f", {room.freeing} still covered until this week's expiration"
+        return int(lots * share / 100), why, ", ".join(room.accounts)
     _results("wheel_calls", "call", size)

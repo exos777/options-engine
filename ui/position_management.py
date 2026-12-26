@@ -4,9 +4,11 @@ Streamlit UI for the Roll vs Assign position management decision engine.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import json
 import pathlib
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -20,6 +22,9 @@ from data.common import (
 )
 from indicators.support_resistance import find_support_resistance
 from indicators.technical import calculate_indicators
+from portfolio.shorts import (
+    ShortOption, expiring, last_sold, short_options, trading_week,
+)
 from scoring.regime import classify_regime
 from scoring.position_decision import (
     OpenPosition,
@@ -49,6 +54,7 @@ from strategies.models import (
     SupportResistanceLevel,
     TechnicalIndicators,
 )
+from ui import personal_data
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +67,6 @@ _PM_PREFS_KEY = "position_manager.form"
 _PM_PREFS_PATH = (
     pathlib.Path(__file__).parent.parent / "data" / "pm_prefs.json"
 )
-from ui.personal_data import can_save
 
 # Keys that are saved across sessions (all pm_* widget keys).
 _PM_PERSIST_KEYS: list[str] = [
@@ -87,7 +92,7 @@ def _load_pm_prefs() -> None:
     if st.session_state.get("_pm_prefs_loaded"):
         return
     st.session_state["_pm_prefs_loaded"] = True
-    if not can_save():
+    if not personal_data.can_save():
         return      # the form holds a real position; never show it to strangers
     try:
         prefs = store.get_pref(_PM_PREFS_KEY)
@@ -105,7 +110,7 @@ def _load_pm_prefs() -> None:
 
 def _save_pm_prefs() -> None:
     """Persist current form values after every render (only when changed)."""
-    if not can_save():
+    if not personal_data.can_save():
         return
     prefs = {
         k: st.session_state[k]
@@ -332,6 +337,103 @@ def _btc_known(current_ask: float) -> bool:
     return False
 
 
+_FORM_DEFAULTS = {
+    "pm_ticker": "TSLA", "pm_strike": 370.0, "pm_premium": 4.50,
+    "pm_buy_price": 365.0, "pm_cost_basis": 365.0,
+}
+_BY_HAND = "Type one in myself"
+
+
+def _load_position(p: ShortOption) -> None:
+    """Fill the form from a position in the uploaded file."""
+    o = p.option
+    st.session_state.update({
+        "pm_ticker": o.ticker,
+        "pm_strategy": "CSP" if o.option_type == "put" else "CC",
+        "pm_leg1_sel": o.expiration.isoformat(),
+        "pm_leg1_txt": o.expiration.isoformat(),
+        "pm_strike": float(o.strike),
+        "pm_premium": round(p.credit, 2),
+        "pm_cost_basis": round(p.share_cost or 0.0, 2),
+        "pm_buy_price": float(o.strike),
+    })
+    st.session_state.pop("pm_leg1_prev", None)      # re-pick Leg 2
+
+
+def _choose_position() -> Optional[ShortOption]:
+    """
+    Dropdown of short options from the positions file, largest assignment
+    value first. None when there is no file or the trader types one in.
+    """
+    holdings, as_of = personal_data.holdings()
+    if not holdings:
+        st.info("Upload your positions on the Risk tab to pick from your own options.")
+        return None
+    first, last = trading_week(datetime.now(ZoneInfo("America/New_York")))
+    live = [s for s in short_options(holdings) if s.option.expiration >= first]
+    week = expiring(live, first, last)
+    if not live:
+        st.info("No open short options in your positions file.")
+        return None
+    left, right = st.columns([5, 1.6], vertical_alignment="bottom")
+    everything = right.toggle(
+        "Show later expirations", key="pm_show_all", disabled=not week,
+    ) or not week
+    choices = {s.label: s for s in (live if everything else week)}
+    # A choice that dropped off the list falls back to the largest.
+    if st.session_state.get("pm_pick") not in (*choices, _BY_HAND):
+        st.session_state.pop("pm_pick", None)
+    picked = left.selectbox(
+        f"Option to roll, expiring by {last:%a %b %d}" if not everything
+        else "Option to roll", [*choices, _BY_HAND], key="pm_pick",
+        help="Largest assignment value first: strike × 100 × contracts.",
+    )
+    if not week:
+        st.caption(f"Nothing expires by {last:%a %b %d}, so every open option is listed.")
+    chosen = choices.get(picked)
+    if st.session_state.get("_pm_loaded") != (picked, as_of):
+        st.session_state["_pm_loaded"] = (picked, as_of)
+        if chosen is not None:
+            _load_position(chosen)
+    if chosen is None:
+        return None
+    facts = [f"From your positions as of {as_of or 'an unknown date'}"]
+    sold = last_sold(personal_data.fills(), chosen.account, chosen.option)
+    if sold:
+        facts.append(f"sold {sold:%b %d}")
+    st.caption(", ".join(facts) + ".")
+    if chosen.credit <= 0:
+        st.warning("The file has no price for this sale. Enter what you sold it for.")
+    if chosen.option.option_type == "call" and not chosen.share_cost:
+        st.warning(
+            f"No share cost for {chosen.option.ticker} in {chosen.account}. "
+            "Enter your cost basis, or the assignment profit below is wrong."
+        )
+    return chosen
+
+
+def _render_position_total(
+    p: ShortOption, credit: float, ask: float, cost: float,
+) -> None:
+    """The whole position in dollars; the form itself works per share."""
+    if ask <= 0 or credit <= 0:
+        return
+    result = (credit - ask) * 100 * p.contracts
+    st.markdown((
+        f"**All {p.contracts} contracts:** closing now costs "
+        f"${ask * 100 * p.contracts:,.0f}, a "
+        f"{'profit' if result >= 0 else 'loss'} of ${abs(result):,.0f} on this option. "
+        f"Assignment is ${p.assignment_value:,.0f}."
+    ).replace("$", "\\$"))
+    if p.option.option_type == "call" and cost > 0:
+        called = (p.option.strike + credit - cost) * 100 * p.contracts
+        if called < 0:
+            st.warning((
+                f"This strike is below your ${cost:,.2f} cost. If the shares are "
+                f"called away you lose ${-called:,.0f}, premium included."
+            ).replace("$", "\\$"))
+
+
 def render_position_manager(dp=None) -> None:
     _load_pm_prefs()
 
@@ -341,11 +443,15 @@ def render_position_manager(dp=None) -> None:
         "assign, roll, close, or wait."
     )
 
+    chosen = _choose_position()
+    for k, v in _FORM_DEFAULTS.items():
+        st.session_state.setdefault(k, v)
+
     # ── Ticker + Fetch row ─────────────────────────────
     col_ticker, col_leg1, col_leg2, col_fetch = st.columns([2, 2, 2, 1])
     with col_ticker:
         ticker = st.text_input(
-            "Ticker", value="TSLA", key="pm_ticker",
+            "Ticker", key="pm_ticker", disabled=chosen is not None,
         ).upper().strip()
 
     # Auto-populate spot price as soon as the ticker is entered.
@@ -369,6 +475,15 @@ def render_position_manager(dp=None) -> None:
             exp_list = []
     else:
         exp_list = []
+
+    # The position's own expiration stays selectable even if the data
+    # source has stopped listing it.
+    if exp_list and chosen is not None:
+        exp_list = sorted({*exp_list, chosen.option.expiration.isoformat()})
+    for k in ("pm_leg1_sel", "pm_leg2_sel"):
+        if exp_list and st.session_state.get(k) not in exp_list:
+            st.session_state.pop(k, None)       # left over from another ticker
+            st.session_state.pop("pm_leg1_prev", None)
 
     with col_leg1:
         if exp_list:
@@ -421,12 +536,12 @@ def render_position_manager(dp=None) -> None:
             horizontal=True, key="pm_strategy",
         )
         strike = st.number_input(
-            "Strike Price ($)", min_value=0.0, value=370.0,
+            "Strike Price ($)", min_value=0.0,
             step=1.0, key="pm_strike",
         )
         original_premium = st.number_input(
             "Original Premium ($)", min_value=0.0,
-            value=4.50, step=0.10, key="pm_premium",
+            step=0.10, key="pm_premium",
             help="Premium collected when this short was opened",
         )
         times_rolled = 0
@@ -506,7 +621,7 @@ def render_position_manager(dp=None) -> None:
         if strategy == "CSP":
             desired_buy = st.number_input(
                 "Desired Buy Price ($)", min_value=0.0,
-                value=365.0, step=1.0, key="pm_buy_price",
+                step=1.0, key="pm_buy_price",
             )
             cost_basis = 0.0
             wants_assignment = st.checkbox(
@@ -518,7 +633,7 @@ def render_position_manager(dp=None) -> None:
         else:
             desired_buy = 0.0
             cost_basis = st.number_input(
-                "Cost Basis ($)", min_value=0.0, value=365.0,
+                "Cost Basis ($)", min_value=0.0,
                 step=1.0, key="pm_cost_basis",
             )
             wants_assignment = True
@@ -539,6 +654,9 @@ def render_position_manager(dp=None) -> None:
                 help="No earnings date was found automatically. Tick this if "
                      "you know the company reports before the new expiration.",
             )
+
+    if chosen is not None:
+        _render_position_total(chosen, original_premium, current_ask, cost_basis)
 
     # ── Evaluate ───────────────────────────────────────
     if st.button(
@@ -881,6 +999,20 @@ def _render_decision(
             )
 
     rec = verdict["recommendation"]
+    # A call below cost with no roll: "assign, high confidence" would hide
+    # that assignment locks in a loss, so give the choice, not a verdict.
+    called_away = pos.strike + pos.original_premium - pos.cost_basis
+    if best_roll is None and pos.strategy == "CC" and called_away < 0:
+        rec = "NO GOOD ROLL"
+        confidence = "Low"
+        verdict["explanation"] = (
+            f"Found no roll that pays a net credit at a strike above your ${pos.cost_basis:,.2f} "
+            f"cost. If the shares are called away you lose ${-called_away:,.2f} a "
+            f"share, premium included. Closing the call now loses "
+            f"${max(pos.current_ask - pos.original_premium, 0):,.2f} a share and "
+            "keeps the shares. Or wait: if the stock finishes below the strike, "
+            "the call expires worthless."
+        )
     if rec == "ROLL":
         color = "#58a6ff"
         icon = "\U0001f504"
@@ -914,11 +1046,13 @@ def _render_decision(
     )
 
     if best_roll is None:
-        st.markdown("**\U0001f4cc Assign**")
-        st.metric(
-            "Cost basis if assigned",
-            f"${verdict['assignment_cost']:.2f}",
-        )
+        if pos.strategy == "CC":
+            st.metric(
+                "Per share if called away, premium included",
+                f"{called_away:+,.2f}" if pos.cost_basis > 0 else "no cost basis",
+            )
+        else:
+            st.metric("Cost basis if assigned", f"${verdict['assignment_cost']:.2f}")
         return
 
     _render_roll_math_card(pos, best_roll, verdict["assignment_cost"])

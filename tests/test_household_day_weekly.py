@@ -147,9 +147,3 @@ def test_shortlist_puts_sold_off_names_ahead_of_calm_ones():
     rows = [(scanned("CALM", -0.002), s), (scanned("UP", 0.03), s),
             (scanned("DIP", -0.03), s), (ScanRow(ticker="ERR", error="x"), s)]
     assert [r.ticker for r, _ in shortlist(rows, 2)] == ["DIP", "CALM"]
-
-
-def test_mutual_funds_have_no_calls_to_write():
-    from portfolio.household import TickerRisk
-    assert TickerRisk("FXAIX", shares=500).uncovered_lots == 0
-    assert TickerRisk("NVDA", shares=500, short_calls=2).uncovered_lots == 3

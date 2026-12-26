@@ -1,5 +1,6 @@
 """Fidelity import → matched trades → edge stats. Fixtures are invented."""
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -60,7 +61,7 @@ def test_web_export_reads_fills_oldest_first_and_dates_expirations_correctly():
 
 def test_atp_export_reads_thousands_and_account():
     fills = parse_activity(ATP).fills
-    assert fills[0].contracts == 1000 and fills[0].account == "IRA *1"
+    assert fills[0].contracts == 1000 and fills[0].account == "IRA"
     t, = group_trades(match_round_trips(fills).trips)
     assert t.same_day and t.pnl == pytest.approx(79_980)
 
@@ -87,6 +88,8 @@ def test_overlapping_exports_count_once_but_repeat_fills_survive():
     twin = [fills[0], fills[0]]
     assert len(merge_fills([twin])) == 2
     assert len(merge_fills([twin, [fills[0]]])) == 2
+    cent_off = [replace(fills[0], amount=fills[0].amount + 0.01)]
+    assert len(merge_fills([[fills[0]], cent_off])) == 1
 
 
 def test_close_without_an_open_is_reported_not_guessed():

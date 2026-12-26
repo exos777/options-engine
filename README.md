@@ -9,10 +9,10 @@ puts, and the weekly wheel. It finds and tracks trades. It never places orders.
 
 | Tab | What it does |
 |---|---|
+| **Risk** | Home tab. Upload Fidelity positions and activity once; shows household put obligations against your caps and feeds the other tabs |
 | **Day Trade** | Scans high-premium names, then watches up to 10 live and marks each WAIT, WATCH, ENTRY CONFIRMED or INVALIDATED. Tracks open day trades against a 50% target, 2× stop and 3:45 pm close |
 | **Wheel** | Best 7–14 day put per ticker, covered calls on shares you hold, and the single-ticker screener with charts |
-| **Manage & Roll** | Roll, assign or close, with Leg 1's realized result shown separately |
-| **Risk** | Household put obligations against your caps, from a Fidelity positions export |
+| **Manage & Roll** | Pick from your own options expiring this week, largest assignment first. Roll, assign or close, with the current option's result shown separately |
 | **My Edge** | Your real results by strategy, ticker and days to expiration, from Fidelity activity exports |
 
 Signal thresholds and score weights are starting points. They have not been

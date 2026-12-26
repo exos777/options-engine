@@ -8,10 +8,8 @@ import streamlit as st
 from portfolio.edge import (
     MIN_SAMPLE, EdgeStats, RoundTrip, breakdown, dte_bucket, summarize,
 )
-from portfolio.fidelity_import import decode
 from scoring.entry_signal import STOP_MULTIPLE
 from ui import personal_data
-from ui.risk_view import privacy_note
 from ui.style import signed
 
 _STRATEGIES = ["Day-trade CSP", "Wheel CSP", "Covered call"]
@@ -57,40 +55,10 @@ def _table(stats: list[EdgeStats], first: str) -> None:
     )
 
 
-def _render_upload() -> None:
-    files = personal_data.activity_files()
-    with st.expander("Activity files", expanded=not files):
-        c = st.columns([3, 2])
-        ups = c[0].file_uploader(
-            "Fidelity activity exports (CSV)", type="csv",
-            accept_multiple_files=True, key="edge_upload",
-        )
-        account = c[1].text_input(
-            "Account name, for a single-account file",
-            help="Use the same name for files of the same account, so "
-                 "overlapping exports aren't counted twice.",
-        )
-        if ups and st.button("Add to my history", type="primary"):
-            for up in ups:
-                try:
-                    n = personal_data.add_activity(up.name, account, decode(up.getvalue()))
-                    st.toast(f"{up.name}: {n} option fills")
-                except ValueError as exc:
-                    st.error(f"{up.name}: {exc}")
-            st.rerun()
-        for f in files:
-            st.caption(f"Loaded: {f['name']}")
-        privacy_note()
-        if files and st.button("Remove my history"):
-            personal_data.clear_activity()
-            st.rerun()
-
-
 def render_edge() -> None:
-    _render_upload()
     trades, match = personal_data.matched_history()
     if not trades or match is None:
-        st.info("Upload Fidelity activity to see which of your trades really pay.")
+        st.info("Upload your Fidelity activity on the Risk tab to see which of your trades really pay.")
         return
 
     st.markdown("#### By strategy")

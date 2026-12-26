@@ -207,8 +207,9 @@ three picks (Safe / Balanced / Premium) and explains the event instead.
 ## Tabs
 
 Day Trade | Wheel (Weekly puts / Covered calls / One ticker in depth) |
-Manage & Roll | Risk | Journal | My Edge. Day trades and the wheel have
-different rules: never apply one side's filters to the other.
+Manage & Roll | Risk | My Edge. Day trades and the wheel have different
+rules: never apply one side's filters to the other. There is no Journal
+tab: the trader removed it, so don't add one back.
 
 ## Day Trade Tab — Same-Day CSP Mode
 
@@ -235,6 +236,9 @@ filters above for this tab only:
   - QQQ not breaking down, and the daily loss limit not reached
 - Exits: 50% of the credit, stop at 2× credit, stock at the strike, or
   3:45 pm ET. These are alerts; the app can't close anything.
+- Exit alerts and the loss limit cover puts the trader records here ("I
+  sold this", "Track a put you sold", "I closed it"). A put never marked
+  closed stays on screen as EXIT until it expires.
 - Strike pick (`scoring/csp_premium.py`): net edge = decay today − spread;
   OTM only, |delta| 0.05–0.35, bid ≥ $0.05, spread ≤ 10% of mid, OI or
   volume ≥ 100. Earnings are allowed but flagged.
@@ -267,8 +271,10 @@ and compares by strategy, ticker and DTE. Under 20 trades is labelled
 ## Privacy
 
 The repo is public. Never commit account data, real trades or P&L, not
-even in tests or screenshots. Uploads stay in the browser session unless
-`APP_PASSWORD` is set; then the app asks for it and saves them.
+even in tests or screenshots. Uploads, tracked trades, day-trade settings
+and the Manage & Roll form stay in the browser session unless
+`APP_PASSWORD` is set. Without a password, never save them to the database
+or show what is already saved there.
 
 ## Position Sizing
 
@@ -292,9 +298,6 @@ App must always answer:
 - `data/provider.py` — yfinance wrapper, SSL bypass for corporate proxy
 - `data/common.py` — shared data utilities (expiration, earnings, helpers)
 - `data/store.py` — persistence (SQLite locally, Postgres via `DATABASE_URL` on Railway): prefs, trades, IV history
-- `portfolio/ledger.py` — replays trades into wheel cycles (adjusted basis, premium, realized P&L)
-- `portfolio/alerts.py` — exit alerts (same-day close, 50% profit take, strike tested, ITM, earnings, CC below basis)
-- `portfolio/exposure.py` — capital at risk vs account size / per-ticker limits
 - `indicators/technical.py` — SMA, EMA, Bollinger Bands, MACD, RSI, ATR
 - `indicators/support_resistance.py` — pivot-based S/R detection
 - `scoring/regime.py` — 6-regime classifier
@@ -312,7 +315,7 @@ App must always answer:
 - `ui/wheel_desk.py` — Wheel tab: weekly puts and covered calls
 - `ui/risk_view.py`, `ui/edge_view.py` — Risk and My Edge tabs
 - `ui/auth.py` — optional `APP_PASSWORD` gate
-- `ui/personal_data.py` — uploaded Fidelity files (session, or DB with a password)
+- `ui/personal_data.py` — private data: Fidelity files, tracked day trades (session, or DB with a password)
 - `ui/style.py` — shared CSS and card helpers
 - `indicators/intraday.py` — VWAP, 9 EMA, RSI, opening range from 5-minute bars
 - `scoring/entry_signal.py` — entry and exit signals
@@ -323,7 +326,6 @@ App must always answer:
 - `portfolio/household.py` — household caps and contract sizing
 - `portfolio/day_pnl.py` — today's trades, loss limit
 - `scoring/roll_events.py` — earnings / IV-event awareness for rolls (event move, event-adjusted credit)
-- `ui/ledger.py` — Journal tab (journal, alerts, exposure, performance)
 - `app/main.py` — Streamlit entry point
 - `config.py` — secrets loader (dotenv)
 

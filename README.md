@@ -13,7 +13,6 @@ puts, and the weekly wheel. It finds and tracks trades. It never places orders.
 | **Wheel** | Best 7–14 day put per ticker, covered calls on shares you hold, and the single-ticker screener with charts |
 | **Manage & Roll** | Roll, assign or close, with Leg 1's realized result shown separately |
 | **Risk** | Household put obligations against your caps, from a Fidelity positions export |
-| **Journal** | Trade log, cost basis, alerts, exposure, performance |
 | **My Edge** | Your real results by strategy, ticker and days to expiration, from Fidelity activity exports |
 
 Signal thresholds and score weights are starting points. They have not been
@@ -64,7 +63,7 @@ The app opens at `http://localhost:8501` in your browser.
 
 ---
 
-## Storage (ledger, watchlist, preferences)
+## Storage (tracked trades, watchlist, preferences)
 
 Everything the app remembers lives in one database:
 
@@ -82,16 +81,16 @@ Railway wipes the container on every deploy, so pick one (one-time setup):
 - **Postgres:** **+ Create → Database → PostgreSQL**, then on the app service
   **Variables → Add Reference →** the Postgres service's `DATABASE_URL`.
 
-The Journal tab shows where data is stored ("💾 Stored in …"), and a red warning
-if the app is still on the throwaway in-container SQLite file.
+The Day Trade tab warns you if saved data would be lost on the next deploy.
 
 ---
 
 ## Privacy
 
 Set `APP_PASSWORD` before you host this anywhere public. Without it, anyone
-with the link can open the app and see the Journal. Uploaded Fidelity files
-last only for the browser session unless a password is set.
+with the link can open the app. Uploaded files, tracked trades and the
+Manage & Roll form are then kept in the browser session only and never saved
+or shown to others. With a password they are saved in the database.
 
 ---
 

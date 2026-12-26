@@ -23,7 +23,7 @@ from strategies.models import (
 
 # ---------------------------------------------------------------------------
 # Storage isolation — every test gets its own throwaway SQLite database, so
-# nothing ever reads or writes the real ledger.
+# nothing ever reads or writes the real database.
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)

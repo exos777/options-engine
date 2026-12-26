@@ -56,8 +56,7 @@ STO, BTC = TradeAction.SELL_TO_OPEN, TradeAction.BUY_TO_CLOSE
 def test_day_book_realized_open_and_adds():
     book = build_day_book([
         trade(STO, 10, 2.0), trade(STO, 10, 4.0), trade(BTC, 5, 1.0),
-        trade(STO, 3, 1.0, strike=90, day=date(2026, 12, 21)),
-        trade(BTC, 3, 9.0, strike=90),              # closes yesterday's put
+        trade(BTC, 3, 9.0, strike=90),              # never recorded as sold
     ], TODAY)
     assert book.realized == pytest.approx((3.0 - 1.0) * 100 * 5)
     o, = book.open

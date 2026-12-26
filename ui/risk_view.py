@@ -15,7 +15,11 @@ _PCT = st.column_config.NumberColumn(format="%.1f%%")
 
 def privacy_note() -> None:
     if personal_data.can_save():
-        st.caption("Saved in this app's database, behind your password.")
+        problem = personal_data.storage_problem()
+        if problem:
+            st.warning(problem)
+        else:
+            st.caption("Saved in this app's database, behind your password.")
     else:
         st.caption(
             "Kept in this browser session only and gone on refresh. Set "

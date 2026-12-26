@@ -1,5 +1,5 @@
 """
-Your uploaded Fidelity data — positions and activity — for this session.
+Your private data: uploaded Fidelity files and the puts you say you sold.
 
 Saved to the app's database only when a password protects the app
 (APP_PASSWORD); otherwise it lives in the browser session and is gone on
@@ -11,6 +11,7 @@ ones, so everything is re-parsed from text.
 from __future__ import annotations
 
 import json
+import os
 from typing import Optional
 
 import streamlit as st
@@ -21,15 +22,58 @@ from portfolio.fidelity_import import merge_fills, parse_activity, parse_positio
 from portfolio.household import (
     DEFAULT_TICKER_CAP, DEFAULT_WHEEL_CAP, HouseholdReport, build_household,
 )
+from portfolio.models import Trade
 from ui.auth import app_password
 
 _POSITIONS = "personal.positions_csv"
 _ACTIVITY = "personal.activity_csv"
 _RISK_SETTINGS = "personal.risk_settings"
+_DAY_FILLS = "personal.day_fills"        # session copy, used without a password
+DAY_NOTE = "day desk"                    # marks fills recorded on the Day Trade tab
 
 
 def can_save() -> bool:
     return bool(app_password())
+
+
+def storage_problem() -> str:
+    """Why saved data would be lost on the next deploy, or ""."""
+    on_railway = os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID")
+    if not on_railway or os.getenv("OPTIONS_DB_URL") or os.getenv("DATABASE_URL"):
+        return ""
+    return (
+        "Railway erases this app's data on every deploy. Add a Postgres "
+        "database and reference its `DATABASE_URL`, or attach a volume at "
+        "`/data` and set `OPTIONS_DB_URL=sqlite:////data/options_engine.db`."
+    )
+
+
+# ── Day-trade fills ───────────────────────────────────────────────────
+
+def day_fills() -> list[Trade]:
+    """Fills recorded on the Day Trade tab, oldest first."""
+    if not can_save():
+        return list(st.session_state.get(_DAY_FILLS, []))
+    return [t for t in store.list_trades() if t.notes.startswith(DAY_NOTE)]
+
+
+def add_day_fill(trade: Trade) -> None:
+    trade.notes = DAY_NOTE
+    if can_save():
+        store.add_trade(trade)
+    else:
+        st.session_state[_DAY_FILLS] = [*day_fills(), trade]
+
+
+def undo_day_fill() -> None:
+    """Remove the last fill recorded."""
+    fills = day_fills()
+    if not fills:
+        return
+    if can_save():
+        store.delete_trade(fills[-1].id)
+    else:
+        st.session_state[_DAY_FILLS] = fills[:-1]
 
 
 def _load(key: str, default):

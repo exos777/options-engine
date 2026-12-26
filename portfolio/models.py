@@ -1,5 +1,5 @@
 """
-Trade records for the wheel ledger.
+Trade records.
 
 One Trade row per fill or lifecycle event. A roll is logged as two rows:
 a BUY_TO_CLOSE of the old contract and a SELL_TO_OPEN of the new one.

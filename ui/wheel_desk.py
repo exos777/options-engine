@@ -25,7 +25,6 @@ from scoring.opportunity import (
 )
 from scoring.regime import classify_regime
 from scoring.weekly import WeeklyPick, WeeklyResult, best_weekly, pick_expiration
-from ui import ledger as ledger_ui
 from ui import personal_data
 from ui.day_desk import fetch_changes, load_settings
 from ui.scanner import (
@@ -137,19 +136,6 @@ def _show(rows: list[tuple[float, dict]], side: str, sizes: dict[str, tuple[int,
         pd.DataFrame(table), hide_index=True, use_container_width=True,
         column_config=_COLUMNS,
     )
-    pick = st.selectbox(
-        "Log one of these", [d["ticker"] for _, d in rows], key=f"wheel_log_{side}",
-    )
-    if st.button(f"Fill in the Journal with {pick}", key=f"wheel_log_btn_{side}"):
-        p = next(d["result"].pick for _, d in rows if d["ticker"] == pick)
-        ledger_ui.queue_trade_prefill(
-            ticker=p.ticker, strike=p.strike,
-            expiration=datetime.fromisoformat(p.expiration).date(), price=p.bid,
-            option_type=side, note="wheel desk",
-            contracts=sizes.get(p.ticker, (1, ""))[0] or 1,
-        )
-        st.toast(f"{p.ticker} is filled in on the Journal tab.")
-        st.rerun()
 
 
 def _results(key: str, side: str, sizes_for) -> None:
@@ -223,17 +209,7 @@ def _held(household: Optional[HouseholdReport]) -> dict[str, tuple[int, Optional
             t.ticker: (t.uncovered_lots, t.avg_cost)
             for t in household.tickers if t.uncovered_lots > 0
         }
-    try:
-        _, ledger = ledger_ui.load_ledger()
-    except Exception:  # noqa: BLE001
-        return {}
-    out = {}
-    for pos in ledger.positions.values():
-        calls = sum(s.contracts for s in pos.open_shorts if s.option_type == "call")
-        lots = pos.shares // 100 - calls
-        if lots > 0:
-            out[pos.ticker] = (lots, pos.adjusted_basis)
-    return out
+    return {}
 
 
 def render_covered_calls(dp) -> None:
@@ -241,7 +217,7 @@ def render_covered_calls(dp) -> None:
     if not held:
         st.info(
             "No uncovered 100-share lots found. Load your positions on the "
-            "Risk tab, or log shares in the Journal."
+            "Risk tab."
         )
         return
     share = st.slider(

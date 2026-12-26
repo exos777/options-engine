@@ -77,8 +77,8 @@ from scoring.cash_secured_put import score_cash_secured_puts
 from scoring.engine import run_screener
 from strategies.models import FilterParams, RiskProfile, Strategy
 from ui.chart import build_price_chart
-from portfolio.exposure import compute_exposure, max_new_csp_contracts
-from ui import ledger as ledger_ui
+from portfolio.household import max_contracts
+from ui import personal_data
 from ui.assignment_view import render_assignment_panel
 from ui import recommendations as rec_ui
 from ui.position_management import render_position_manager
@@ -148,7 +148,7 @@ section[data-testid="stSidebar"] div[data-testid="column"] button:focus {
 
 /* Main tabs: larger and spread evenly across the full width. The :not()
    skips any tab bar sitting inside a nested stTabs, so in-tab sub-tabs
-   (e.g. the Ledger's "Single fill / Roll") keep Streamlit's default. */
+   keep Streamlit's default. */
 [data-testid="stTabs"] [role="tablist"]:not([data-testid="stTabs"] [data-testid="stTabs"] *) {
     gap: 0.5rem;
 }
@@ -261,20 +261,21 @@ with st.sidebar:
 
     # The Max Premium panel screens covered calls AND puts. The single-side
     # sections below it follow the wheel phase: covered calls when the
-    # Ledger holds 100+ shares of this ticker, cash-secured puts otherwise.
-    # Covered calls also use the Ledger's premium-adjusted basis as the
-    # cost-basis hard filter.
-    _ledger_pos = ledger_ui.position_for(ticker_input)
-    _ledger_has_shares = _ledger_pos is not None and _ledger_pos.shares > 0
+    # positions file holds 100+ shares, cash-secured puts otherwise. The
+    # file's average cost is the covered-call hard filter.
+    _household = personal_data.household()
+    _held = next(
+        (t for t in _household.tickers if t.ticker == ticker_input), None,
+    ) if _household else None
+    _shares = int(_held.shares) if _held else 0
     strategy = (
-        Strategy.COVERED_CALL
-        if _ledger_has_shares and _ledger_pos.shares >= 100
-        else Strategy.CASH_SECURED_PUT
+        Strategy.COVERED_CALL if _shares >= 100 else Strategy.CASH_SECURED_PUT
     )
-    if _ledger_has_shares:
+    if _shares:
         st.caption(
-            f"📒 Ledger: {_ledger_pos.shares:,} {ticker_input} shares · "
-            f"adjusted basis ${_ledger_pos.adjusted_basis:,.2f}"
+            f"You hold {_shares:,} {ticker_input} shares"
+            + (f" at ${_held.avg_cost:,.2f}." if _held.avg_cost else
+               ". The file has no average cost, so check strikes against yours.")
         )
 
 
@@ -289,12 +290,9 @@ _source_label = "📡 Tradier (Live)" if _use_tradier else "📊 yfinance (Delay
 
 # ---------------------------------------------------------------------------
 # Build FilterParams — standard wheel defaults (the sidebar no longer has
-# risk / filter controls). Cost basis comes from the ledger when held.
+# risk / filter controls). Shares and cost basis come from the positions file.
 # ---------------------------------------------------------------------------
 
-_ledger_basis = (
-    round(max(_ledger_pos.adjusted_basis, 0.0), 2) if _ledger_has_shares else None
-)
 filter_params = FilterParams(
     strategy=strategy,
     risk_profile=RiskProfile.BALANCED,
@@ -302,8 +300,8 @@ filter_params = FilterParams(
     min_open_interest=50,
     max_spread_pct=0.30,
     min_premium=0.10,
-    shares_owned=_ledger_pos.shares if _ledger_has_shares else 0,
-    cost_basis=_ledger_basis if strategy == Strategy.COVERED_CALL else None,
+    shares_owned=_shares,
+    cost_basis=_held.avg_cost if strategy == Strategy.COVERED_CALL else None,
     allow_below_basis=False,
     cash_available=None,
     desired_buy_price=None,
@@ -518,36 +516,16 @@ if (run_button or auto_run) and ticker_input and active_expiration:
 # ---------------------------------------------------------------------------
 
 def _render_csp_capacity(result) -> None:
-    """How many contracts of each recommended put fit the ledger's limits."""
-    settings = ledger_ui.load_settings()
-    account = float(settings.get("account_size") or 0)
-    if account <= 0:
-        st.caption(
-            "📒 Set your account size in the Journal tab to see how many "
-            "contracts fit your exposure limits."
-        )
+    """How many contracts of each recommended put fit the household caps."""
+    if _household is None:
+        st.caption("Load your positions on the Risk tab to see how many contracts fit.")
         return
-    try:
-        _, ledger = ledger_ui.load_ledger()
-    except Exception:
-        return
-    report = compute_exposure(
-        list(ledger.positions.values()), account,
-        settings["max_ticker_pct"], settings["max_total_pct"],
-    )
     parts = []
     for rec in result.recommendations:
         strike = rec.option.contract.strike
-        n = max_new_csp_contracts(
-            report, result.quote.ticker, strike,
-            settings["max_ticker_pct"], settings["max_total_pct"],
-        )
-        parts.append(f"${strike:g} put → **{n}** contract{'s' if n != 1 else ''}")
-    st.caption(
-        "📒 Capacity within your limits "
-        f"({settings['max_ticker_pct']:.0%}/ticker, "
-        f"{settings['max_total_pct']:.0%} total): " + "  ·  ".join(parts)
-    )
+        fit = max_contracts(_household, result.quote.ticker, strike)
+        parts.append(f"${strike:g} put **{fit.contracts}** (limited by {fit.limit})")
+    st.caption("Contracts that fit your household caps: " + "  ·  ".join(parts))
 
 
 result: object = st.session_state.get("result")
@@ -555,8 +533,8 @@ hist_df = st.session_state.get("hist_df")
 full_ind = st.session_state.get("full_ind")
 expected_move: float = st.session_state.get("expected_move", 0.0)
 
-tab_day, tab_wheel, tab_position, tab_risk, tab_ledger, tab_edge = st.tabs([
-    "Day Trade", "Wheel", "Manage & Roll", "Risk", "Journal", "My Edge",
+tab_day, tab_wheel, tab_position, tab_risk, tab_edge = st.tabs([
+    "Day Trade", "Wheel", "Manage & Roll", "Risk", "My Edge",
 ])
 
 with tab_day:
@@ -576,11 +554,6 @@ with tab_risk:
 
 with tab_edge:
     render_edge()
-
-# Rendered before Manage Position: the ledger's "Manage" button queues a
-# pre-fill that the position form applies later in this same run.
-with tab_ledger:
-    ledger_ui.render_ledger(dp=dp)
 
 with tab_screener:
     if result is None:
@@ -637,10 +610,10 @@ with tab_screener:
         # C. Recommendations
         st.divider()
         st.caption(
-            "Showing **covered calls** — the Ledger holds your shares."
+            "Showing **covered calls** — you hold 100 or more shares."
             if strategy == Strategy.COVERED_CALL else
-            "Showing **cash-secured puts** — no shares of this ticker in the "
-            "Ledger. Both sides are compared in 🎯 Max Premium above."
+            "Showing **cash-secured puts** — no 100-share lot in your "
+            "positions file. Both sides are compared in 🎯 Max Premium above."
         )
         rec_ui.render_recommendations(result, strategy, expected_move=expected_move)
         if strategy == Strategy.CASH_SECURED_PUT and result.recommendations:

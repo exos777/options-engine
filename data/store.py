@@ -7,14 +7,14 @@ Backend selection (first match wins):
     (default)        local SQLite file at data/options_engine.db
 
 Railway's container filesystem is wiped on every deploy, so anything that
-must persist in production (the trade ledger, watchlist, preferences, the
+must persist in production (tracked trades, watchlist, preferences, the
 IV history behind IV rank) has to live in Postgres there. Locally the
 SQLite file gives the same behaviour with zero setup.
 
 Tables
 ------
 kv          JSON preferences keyed by name (watchlist, form state, limits)
-trades      the wheel ledger — one row per fill / lifecycle event
+trades      option fills — one row per fill / lifecycle event
 iv_history  one ATM implied-vol reading per ticker per day
 """
 

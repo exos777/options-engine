@@ -17,12 +17,20 @@ import streamlit as st
 _OK_KEY = "_auth_ok"
 
 
+def _clean(raw: str) -> str:
+    """Drop spaces and wrapping quotes, which Railway keeps as typed."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
 def app_password() -> str:
-    value = os.environ.get("APP_PASSWORD", "").strip()
+    value = _clean(os.environ.get("APP_PASSWORD", ""))
     if value:
         return value
     try:
-        return str(st.secrets.get("APP_PASSWORD") or "").strip()
+        return _clean(str(st.secrets.get("APP_PASSWORD") or ""))
     except Exception:  # noqa: BLE001 — no secrets file
         return ""
 

@@ -23,8 +23,9 @@ import streamlit as st
 
 from data import store
 from indicators.intraday import IntradayView, build_intraday_view
-from portfolio.day_pnl import DayBook, build_day_book, loss_limit_hit
+from portfolio.day_pnl import DayBook, OpenDayTrade, build_day_book, loss_limit_hit
 from portfolio.household import HouseholdReport, max_contracts
+from portfolio.models import Trade, TradeAction
 from scoring.entry_signal import (
     MIN_PULLBACK_ATR, PROFIT_TARGET, STOP_MULTIPLE, Signal, SignalResult, entry_signal,
     position_signal,
@@ -33,7 +34,6 @@ from scoring.opportunity import (
     DEFAULT_WEIGHTS, FACTORS, OpportunityScore, combine, market_factor,
     regime_factor, support_factor,
 )
-from ui import ledger as ledger_ui
 from ui import personal_data
 from ui.scanner import (
     _MARKET_TZ, DAY_TRADE_ONLY, DAY_WATCHLIST, ScanRow, _event_banner,
@@ -64,10 +64,12 @@ def now_et() -> datetime:
 
 
 def load_settings() -> dict:
-    try:
-        saved = store.get_pref(_SETTINGS_KEY, {}) or {}
-    except Exception:  # noqa: BLE001
-        saved = {}
+    saved = st.session_state.get(_SETTINGS_KEY) or {}
+    if not saved and personal_data.can_save():
+        try:
+            saved = store.get_pref(_SETTINGS_KEY, {}) or {}
+        except Exception:  # noqa: BLE001
+            saved = {}
     out = {**_DEFAULTS, **saved}
     out["weights"] = {**DEFAULT_WEIGHTS, **(saved.get("weights") or {})}
     return out
@@ -139,9 +141,9 @@ def shortlist(
 
 
 def _live_book(dp, today: date) -> tuple[DayBook, dict[str, float], dict[str, float]]:
-    """Today's trades from the Ledger with live marks and spots."""
+    """Tracked day trades with live marks and spots."""
     try:
-        book = build_day_book(store.list_trades(), today)
+        book = build_day_book(personal_data.day_fills(), today)
     except Exception:  # noqa: BLE001
         return DayBook(), {}, {}
     marks: dict[str, float] = {}
@@ -173,7 +175,7 @@ def _render_settings(settings: dict) -> tuple[dict, list[str]]:
         loss_limit = c[1].number_input(
             "Daily loss limit ($)", 0, 1_000_000, int(settings["loss_limit"]),
             step=1000,
-            help="When today's logged trades lose this much, every entry "
+            help="When the trades you track here lose this much today, every entry "
                  "signal turns to WAIT. 0 turns it off.",
         )
         min_iv = c[2].slider("Min IV rank", 0, 80, int(settings["min_iv_rank"]), step=5)
@@ -210,7 +212,8 @@ def _render_settings(settings: dict) -> tuple[dict, list[str]]:
         "contracts": int(contracts), "loss_limit": int(loss_limit),
         "min_iv_rank": min_iv, "skip_0dte": skip, "weights": weights,
     }
-    if new != settings:
+    st.session_state[_SETTINGS_KEY] = new
+    if new != settings and personal_data.can_save():
         try:
             store.set_pref(_SETTINGS_KEY, new)
         except Exception:  # noqa: BLE001
@@ -227,8 +230,8 @@ def _render_status(
     for col, t in zip(c[1:4], MARKET_TICKERS):
         col.metric(t, f"{changes[t]:+.2%}" if t in changes else "no quote")
     c[4].metric(
-        f"Logged day trades (limit −${limit:,.0f})" if limit
-        else "Logged day trades (no loss limit)",
+        f"Tracked today (limit −${limit:,.0f})" if limit
+        else "Tracked today (no loss limit)",
         signed(day_total),
     )
     if loss_limit_hit(day_total, limit):
@@ -251,6 +254,11 @@ def _render_open(
             credit=o.avg_credit, mark=mark, spot=spots.get(o.ticker),
             strike=o.strike, now=now,
         )
+        if o.overnight:
+            res = SignalResult(
+                Signal.EXIT, "Held past the day you sold it. Close it, or "
+                "decide you want the shares.",
+            )
         pnl = o.open_pnl(mark) if mark is not None else None
         grid = "".join([
             cell("Sold at", f"${o.avg_credit:.2f}"),
@@ -276,6 +284,73 @@ def _render_open(
             f'<div class="desk-grid">{grid}</div>{warn}</div>',
             unsafe_allow_html=True,
         )
+        _render_close(o, mark, now.date())
+
+
+def _record(trade: Trade) -> None:
+    try:
+        personal_data.add_day_fill(trade)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Not saved: {exc}")
+        return
+    st.rerun(scope="fragment")
+
+
+def _render_close(o: OpenDayTrade, mark: Optional[float], today: date) -> None:
+    with st.popover("I closed it"):
+        with st.form(f"day_close_{o.key}", border=False):
+            qty = st.number_input("Contracts", 1, o.contracts, o.contracts)
+            price = st.number_input(
+                "Bought back at ($)", 0.0, value=round(mark or 0.0, 2), step=0.05,
+                help="Use 0 if it expired worthless.",
+            )
+            if st.form_submit_button("Save", type="primary"):
+                _record(Trade(
+                    trade_date=today, ticker=o.ticker, action=TradeAction.BUY_TO_CLOSE,
+                    quantity=int(qty), price=float(price), option_type=o.option_type,
+                    strike=o.strike, expiration=o.expiration,
+                ))
+
+
+def _render_undo(slot) -> None:
+    try:
+        fills = personal_data.day_fills()
+    except Exception:  # noqa: BLE001
+        return
+    if not fills:
+        return
+    t = fills[-1]
+    verb = "sold" if t.action == TradeAction.SELL_TO_OPEN else "closed"
+    if slot.button(
+        f"Undo: {verb} {t.quantity}× {t.ticker} ${t.strike:g} at ${t.price:.2f}",
+        key="day_undo", help="Removes the last entry you recorded.",
+    ):
+        personal_data.undo_day_fill()
+        st.rerun(scope="fragment")
+
+
+def _sold_form(
+    key: str, today: date, contracts: int, ticker: str = "", strike: float = 0.0,
+    expiration: Optional[date] = None, price: float = 0.0,
+) -> None:
+    """Record a put you sold at your broker, so the app can watch it."""
+    with st.form(key, border=False):
+        c = st.columns(2)
+        ticker = c[0].text_input("Ticker", ticker).strip().upper()
+        strike = c[1].number_input("Strike ($)", 0.0, value=float(strike), step=1.0)
+        expiration = st.date_input("Expires", expiration or today, min_value=today)
+        c = st.columns(2)
+        qty = c[0].number_input("Contracts", 1, 1000, contracts)
+        price = c[1].number_input("Sold at ($)", 0.0, value=float(price), step=0.05)
+        if st.form_submit_button("Watch this trade", type="primary"):
+            if not ticker or strike <= 0 or price <= 0:
+                st.error("Enter the ticker, strike and price you sold at.")
+                return
+            _record(Trade(
+                trade_date=today, ticker=ticker, action=TradeAction.SELL_TO_OPEN,
+                quantity=int(qty), price=float(price), option_type="put",
+                strike=float(strike), expiration=expiration,
+            ))
 
 
 def _render_card(
@@ -335,15 +410,11 @@ def _render_card(
     left, right = st.columns([5, 1.2])
     with left.expander(f"Why {row.ticker}: strikes, score, chart levels"):
         _render_detail(row, score, view, household)
-    if right.button("Log this trade", key=f"day_log_{row.ticker}", use_container_width=True):
-        ledger_ui.queue_trade_prefill(
-            ticker=row.ticker, strike=row.strike,
-            expiration=date.fromisoformat(row.expiration), price=row.bid,
-            note=f"day desk: {res.signal.value}, score {score.score:.0f}",
-            contracts=n,
+    with right.popover("I sold this", use_container_width=True):
+        _sold_form(
+            f"day_sold_{row.ticker}", now_et().date(), n, row.ticker, row.strike,
+            date.fromisoformat(row.expiration), row.bid,
         )
-        st.toast(f"{row.ticker} ${row.strike:g} put is filled in on the Journal tab.")
-        st.rerun()          # the Journal form is outside this fragment
 
 
 def _render_line(row: ScanRow, res: SignalResult, score: OpportunityScore) -> None:
@@ -445,6 +516,15 @@ def _live_block(dp, settings: dict) -> None:
     day_total = book.total(marks)
     _render_status(changes, book, day_total, settings["loss_limit"], now)
     _render_open(book, marks, spots, now)
+    left, right, _ = st.columns([1.2, 2, 3])
+    with left.popover("Track a put you sold", use_container_width=True):
+        st.caption(
+            "Adds it to Open day trades, with its exit alerts and loss limit."
+            + ("" if personal_data.can_save() else
+               " No password is set, so it's gone when you refresh the page.")
+        )
+        _sold_form("day_sold_any", now.date(), settings["contracts"])
+    _render_undo(right)
 
     rows: Optional[list[ScanRow]] = st.session_state.get("scanner_results")
     if not rows:
@@ -497,6 +577,8 @@ def render_day_desk(dp, live: bool = True) -> None:
             "Tradier isn't connected, so prices are about 15 minutes late. "
             "Entry signals stay on WAIT until it is. See the sidebar."
         )
+    if personal_data.can_save() and personal_data.storage_problem():
+        st.warning(personal_data.storage_problem())
     settings, watchlist = _render_settings(load_settings())
     note, warn = _session_note()
     c = st.columns([1.4, 1.4, 4])

@@ -1,5 +1,6 @@
 """
-Daily Scanner — CSP premium mode.
+Day-trade scan — which put pays most right now (no page layout here; the
+screen is ui/day_desk.py).
 
 Answers one question: "Which put should I sell right now for the most
 premium, on a stock I'd be happy to own if it goes wrong?"
@@ -34,7 +35,6 @@ import streamlit as st
 from data import store
 from indicators.support_resistance import find_support_resistance
 from indicators.technical import calculate_full_indicators
-from portfolio.exposure import compute_exposure, max_new_csp_contracts
 from scoring.csp_premium import (
     CLOSE_BY,
     MAX_DTE,
@@ -44,7 +44,6 @@ from scoring.csp_premium import (
 )
 from scoring.regime import classify_regime
 from strategies.models import ChartRegime, OptionContract
-from ui import ledger as ledger_ui
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -70,17 +69,28 @@ _SIMILAR_ADDED = [
 # Quality names with liquid daily/weekly options — stocks worth owning if a
 # put is assigned: the trader's core list, then large profitable companies
 # and broad ETFs with tight option markets. Speculative high-IV names
-# (COIN, HOOD, SMCI, MSTR) are left out on purpose; add them by hand.
+# (COIN, HOOD, SMCI, MSTR) are left out on purpose: see DAY_WATCHLIST.
 DEFAULT_WATCHLIST: list[str] = sorted(_CORE + _QUALITY_ADDED + _SIMILAR_ADDED)
+
+# High-premium, heavily traded names for same-day trades ONLY, by the
+# trader's choice (Dec 2026: "scan the entire universe of stocks with high
+# premiums, IV and volume", recent IPOs included). They are bought back the
+# same day, carry a "day trade only" tag, and never reach the wheel screens.
+DAY_TRADE_ONLY: frozenset[str] = frozenset({
+    "ANT", "COIN", "CRWV", "HOOD", "IBIT", "MSTR", "NBIS", "SMCI", "SPCX",
+})
+DAY_WATCHLIST: list[str] = sorted({
+    *DEFAULT_WATCHLIST, *DAY_TRADE_ONLY, "SNDK", "VRT", "WDC",
+})
 
 # Earlier defaults. A saved watchlist identical to one of these was never
 # customised, so it is upgraded to the current default on load.
 _LEGACY_DEFAULTS: list[frozenset[str]] = [
     frozenset(_CORE),
     frozenset(_CORE + _QUALITY_ADDED),
+    frozenset(DEFAULT_WATCHLIST),
 ]
 
-_CACHE_TTL_SECONDS = 300
 _MAX_WORKERS = 8
 
 _MARKET_TZ = ZoneInfo("America/New_York")
@@ -154,7 +164,7 @@ def _load_saved_watchlist() -> list[str]:
             saved = None
     cleaned = _clean_symbols(saved)
     if not cleaned or frozenset(cleaned) in _LEGACY_DEFAULTS:
-        return list(DEFAULT_WATCHLIST)
+        return list(DAY_WATCHLIST)
     return cleaned
 
 
@@ -222,6 +232,9 @@ class ScanRow:
     score: float = 0.0
     # Runner-up strikes for the "Compare strikes" table (best first).
     alternatives: list = field(default_factory=list)
+    daily_atr: float = 0.0
+    put_prev_close: Optional[float] = None   # this put's close yesterday
+    put_day_high: Optional[float] = None
     has_no_trade: bool = False
     no_trade_reason: str = ""
     error: str = ""
@@ -253,9 +266,12 @@ def _pick_expiration(
     expirations: tuple[str, ...] | list[str],
     now: Optional[datetime] = None,
     max_dte: int = MAX_DTE,
+    min_dte: int = 0,
 ) -> tuple[str, int]:
     """
-    The earliest tradeable expiration within *max_dte* days.
+    The earliest tradeable expiration from *min_dte* to *max_dte* days out.
+    min_dte=1 skips same-day expirations: the put still has time value left
+    if the stock drops, instead of going to full intrinsic by the close.
 
     Tickers with daily expirations resolve to the nearest day; weekly-only
     tickers to the nearest Friday. Today's expiration counts until the
@@ -270,7 +286,7 @@ def _pick_expiration(
             dte = (date.fromisoformat(exp) - today).days
         except (TypeError, ValueError):
             continue
-        if dte < 0 or dte > max_dte or (dte == 0 and after_close):
+        if dte < max(min_dte, 0) or dte > max_dte or (dte == 0 and after_close):
             continue
         parsed.append((exp, dte))
     if not parsed:
@@ -445,6 +461,7 @@ def _scan_one(
     dp, ticker: str,
     params: Optional[PremiumParams] = None,
     now: Optional[datetime] = None,
+    min_dte: int = 0,
 ) -> ScanRow:
     """Scan a single ticker. Never raises — failures are captured on the row."""
     row = ScanRow(ticker=ticker)
@@ -467,7 +484,7 @@ def _scan_one(
         row.error = f"No options ({exc})"
         return row
     try:
-        expiration, dte = _pick_expiration(expirations, now)
+        expiration, dte = _pick_expiration(expirations, now, min_dte=min_dte)
     except ValueError:
         row.has_no_trade = True
         row.no_trade_reason = f"No expiry ≤ {MAX_DTE}d"
@@ -496,6 +513,7 @@ def _scan_one(
     row.regime = regime.primary
     row.regime_label = regime.primary.value
     row.downtrend = regime.trade_bias == "skip"
+    row.daily_atr = indicators.atr_14
 
     # 5. IV, IV rank, expected move
     atm_iv = _atm_iv(puts + calls, quote.price)
@@ -536,6 +554,7 @@ def _scan_one(
     row.credit = best.credit
     row.bid, row.ask = c.bid, c.ask
     row.volume, row.open_interest = c.volume or 0, c.open_interest or 0
+    row.put_prev_close, row.put_day_high = c.prev_close, c.day_high
     row.delta = best.delta
     row.est_decay = best.est_decay
     row.net_edge = best.net_edge
@@ -573,6 +592,7 @@ def scan_watchlist(
     tickers: list[str],
     params: Optional[PremiumParams] = None,
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    min_dte: int = 0,
 ) -> list[ScanRow]:
     """Scan every ticker in parallel. Results preserve watchlist order."""
     tickers = [t for t in tickers if t]
@@ -583,7 +603,7 @@ def scan_watchlist(
     total = len(tickers)
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, total)) as pool:
         futures = {
-            pool.submit(_scan_one, dp, t, params): t for t in tickers
+            pool.submit(_scan_one, dp, t, params, None, min_dte): t for t in tickers
         }
         for done, future in enumerate(as_completed(futures), start=1):
             ticker = futures[future]
@@ -639,20 +659,6 @@ def _row_color(row: ScanRow) -> tuple[str, str]:
     return _COLOR_WEAK
 
 
-def _fmt_money(v: float) -> str:
-    return f"${v:,.2f}" if v else "—"
-
-
-def _cell(label: str, value: str, width: str = "1") -> str:
-    return (
-        f'<div style="flex:{width};min-width:0;">'
-        f'<div style="font-size:10px;color:#8b949e;text-transform:uppercase;'
-        f'letter-spacing:.04em;">{label}</div>'
-        f'<div style="font-size:14px;color:#e6edf3;font-weight:600;">{value}</div>'
-        f"</div>"
-    )
-
-
 def _event_banner(row: ScanRow) -> str:
     """
     Loud strip at the top of a card explaining WHY premium is high:
@@ -694,152 +700,7 @@ def _event_banner(row: ScanRow) -> str:
     return ""
 
 
-def _badges(row: ScanRow) -> str:
-    out = []
-    if row.earnings_date and not row.earnings_warning:
-        ed = date.fromisoformat(row.earnings_date)
-        if 0 <= (ed - _market_today()).days <= _EARNINGS_HORIZON_DAYS:
-            out.append(f"📅 Next earnings {ed:%a %b %d} — after this expiration")
-    if row.downtrend:
-        out.append(f"📉 Downtrend (−{_DOWNTREND_PENALTY:.0f} score)")
-    if row.tradeable and row.outside_expected_move:
-        out.append("🛡️ Outside expected move")
-    if row.tradeable and row.support is not None:
-        out.append(f"🧱 Support ${row.support:,.2f} above strike")
-    return "  ·  ".join(out)
-
-
-def _plan_line(row: ScanRow, fits: Optional[int]) -> str:
-    discount = (row.price - row.assigned_cost) / row.price if row.price else 0.0
-    captured = row.est_decay / row.credit if row.credit else 0.0
-    parts = [
-        f"🎯 Target ~<b>${row.target_price:.2f}</b> by the close if the stock "
-        f"holds ({captured:.0%} of the credit)",
-        f"🛑 Stop at <b>${row.stop_at:.2f}</b>",
-        f"⏰ Close by <b>{CLOSE_BY}</b>",
-        f"🏠 Can't close? Assigned at <b>${row.assigned_cost:,.2f}</b> net "
-        f"({discount:.1%} below today) · ${row.cash_required:,.0f} cash",
-    ]
-    if fits is not None:
-        parts.append(
-            f"✅ fits {fits} contract{'s' if fits != 1 else ''}" if fits > 0
-            else "⛔ over your exposure limits"
-        )
-    return "  ·  ".join(parts)
-
-
-def _render_row(row: ScanRow, fits: Optional[int]) -> None:
-    """One scan result: a colour-coded card plus a Log action."""
-    bg, border = _row_color(row)
-    card_col, action_col = st.columns([13, 2])
-
-    with card_col:
-        if row.error or not row.tradeable:
-            reason = row.error or row.no_trade_reason
-            color = "#f85149" if row.error else "#8b949e"
-            extra = _badges(row)
-            if row.earnings_warning and row.earnings_date:
-                ed = date.fromisoformat(row.earnings_date)
-                extra = f"📅 Earnings {_when(ed)}" + (f"  ·  {extra}" if extra else "")
-            st.markdown(
-                f'<div style="background:{bg};border:1px solid {border};'
-                f'border-left:4px solid {border};border-radius:8px;'
-                f'padding:10px 14px;margin-bottom:6px;">'
-                f'<span style="font-weight:700;color:#e6edf3;">{row.ticker}</span>'
-                f'<span style="color:{color};margin-left:12px;">⛔ {reason}</span>'
-                + (f'<span style="color:#8b949e;font-size:11px;margin-left:12px;">{extra}</span>'
-                   if extra else "")
-                + "</div>",
-                unsafe_allow_html=True,
-            )
-            return
-
-        change_color = "#3fb950" if row.change_pct >= 0 else "#f85149"
-        price_html = (
-            f'{_fmt_money(row.price)} '
-            f'<span style="color:{change_color};font-size:11px;">'
-            f'{row.change_pct * 100:+.1f}%</span>'
-        )
-        iv_html = (
-            f"{row.atm_iv * 100:.0f}% · "
-            f"{row.iv_rank:.0f}{'' if row.iv_rank_source == 'iv' else '≈'}"
-        )
-        delta_txt = f" · Δ{row.delta:.2f}" if row.delta is not None else ""
-        cells = "".join([
-            _cell(
-                "Ticker",
-                f"<b>{row.ticker}</b>"
-                + (" 📅" if row.earnings_warning else " ⚡" if row.iv_spike else ""),
-                "0.9",
-            ),
-            _cell("Price", price_html, "1.3"),
-            _cell("Expires", f"{row.expiration[5:]} · {row.dte}d", "1.1"),
-            _cell("IV · Rank", iv_html, "1.1"),
-            _cell("Sell put", f"${row.strike:g}{delta_txt}", "1.2"),
-            _cell(
-                "Bid / Ask",
-                f"${row.bid:.2f} / ${row.ask:.2f}"
-                f"<span style='font-size:11px;color:#8b949e;'> ({row.spread_pct * 100:.0f}%)</span>",
-                "1.5",
-            ),
-            _cell("Vol / OI", f"{row.volume:,} / {row.open_interest:,}", "1.1"),
-            _cell(
-                "Decay today",
-                f"${row.est_decay * 100:,.0f}" + (
-                    "<span style='font-size:11px;color:#d29922;'> (halved)</span>"
-                    if row.event_haircut else ""
-                ),
-                "0.9",
-            ),
-            _cell(
-                "Net edge",
-                f"${row.net_edge * 100:,.0f}"
-                f"<span style='font-size:11px;color:#8b949e;'> ({row.edge_pct * 100:.2f}%)</span>",
-                "1.2",
-            ),
-            _cell("OTM", f"{row.distance_pct * 100:.1f}%", "0.7"),
-            _cell("Score", f'<span style="color:{border};">{row.score:.0f}</span>', "0.6"),
-        ])
-        badges = _badges(row)
-        st.markdown(
-            f'<div style="background:{bg};border:1px solid {border};'
-            f'border-left:4px solid {border};border-radius:8px;'
-            f'padding:10px 14px;margin-bottom:6px;">'
-            f"{_event_banner(row)}"
-            f'<div style="display:flex;gap:14px;align-items:center;">{cells}</div>'
-            f'<div style="font-size:12px;color:#c9d1d9;margin-top:6px;">'
-            f"{_plan_line(row, fits)}</div>"
-            + (f'<div style="font-size:11px;color:#d29922;margin-top:4px;">{badges}</div>'
-               if badges else "")
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        if len(row.alternatives) > 1:
-            with st.expander(f"Compare strikes — {row.ticker}"):
-                _render_alternatives(row)
-
-    with action_col:
-        if st.button(
-            "📒 Log", key=f"scan_log_{row.ticker}",
-            type="primary" if row.score >= 70 else "secondary",
-            use_container_width=True,
-            help="Pre-fill this put in 📒 Ledger → Log a Trade",
-        ):
-            ledger_ui.queue_trade_prefill(
-                ticker=row.ticker,
-                strike=row.strike,
-                expiration=date.fromisoformat(row.expiration),
-                price=row.credit,
-                note=f"scanner score {row.score:.0f}" + (
-                    f" · earnings {row.earnings_date}" if row.earnings_warning else ""
-                ),
-            )
-            st.toast(
-                f"{row.ticker} ${row.strike:g}P pre-filled — open the 📒 Ledger tab."
-            )
-
-
-def _render_alternatives(row: ScanRow) -> None:
+def render_alternatives(row: ScanRow) -> None:
     """Top strikes side by side, so the pick is explainable."""
     st.dataframe(
         [{
@@ -875,140 +736,6 @@ def _render_alternatives(row: ScanRow) -> None:
     )
 
 
-def _render_summary(rows: list[ScanRow]) -> None:
-    """Summary cards beneath the list."""
-    tradeable = [r for r in rows if r.tradeable]
-    top = max(tradeable, key=lambda r: r.score, default=None)
-    richest = max(tradeable, key=lambda r: r.iv_rank, default=None)
-    best_edge = max(tradeable, key=lambda r: r.net_edge * 100, default=None)
-    strong = sum(1 for r in tradeable if r.score >= 70)
-    earnings_ct = sum(1 for r in tradeable if r.earnings_warning)
-
-    c1, c2, c3, c4, c5 = st.columns(5)
-    with c1:
-        if top:
-            st.metric("🏆 Top pick", f"{top.ticker} ${top.strike:g}P", f"Score {top.score:.0f}")
-        else:
-            st.metric("🏆 Top pick", "—", "No setup")
-    with c2:
-        if richest:
-            st.metric("🔥 Richest IV", richest.ticker, f"Rank {richest.iv_rank:.0f}")
-        else:
-            st.metric("🔥 Richest IV", "—")
-    with c3:
-        if best_edge:
-            st.metric(
-                "💰 Biggest net edge", best_edge.ticker,
-                f"${best_edge.net_edge * 100:,.0f}/contract today",
-            )
-        else:
-            st.metric("💰 Biggest net edge", "—")
-    with c4:
-        st.metric("✅ Strong setups", str(strong), "score ≥ 70")
-    with c5:
-        st.metric("📅 Earnings in window", str(earnings_ct), "gap risk", delta_color="off")
-
-    upcoming = upcoming_earnings(rows)
-    if upcoming:
-        st.markdown(f"##### 📅 Earnings in the next {_EARNINGS_HORIZON_DAYS} days")
-        st.markdown("  ·  ".join(
-            f"**{t}** {d:%a %b %d} ({(d - date.today()).days}d)"
-            for t, d in upcoming
-        ))
-
-
-def _reset_watchlist() -> None:
-    st.session_state["scanner_watchlist_raw"] = ", ".join(DEFAULT_WATCHLIST)
-
-
-def _render_controls(dp) -> dict:
-    """Scanner control panel. Returns the resolved settings + scan trigger."""
-    st.markdown("#### 🔍 Scan Controls")
-    st.caption(
-        "Sells puts on the earliest expiration — a daily if the ticker has "
-        f"one, else the nearest weekly, never more than {MAX_DTE} days out. "
-        "Today's expiration counts until the 4:00 pm ET close."
-    )
-    c1, c2 = st.columns(2)
-    with c1:
-        min_score = st.slider(
-            "Min score", 30, 80, 50, step=5, key="scanner_min_score",
-        )
-    with c2:
-        min_iv_rank = st.slider(
-            "Min IV rank", 0, 80, 30, step=5, key="scanner_min_iv",
-            help="Hide tickers whose IV isn't rich versus their own history.",
-        )
-
-    # Seed the editor from the persisted watchlist on first render, then
-    # let Streamlit's widget state own it for the rest of the session.
-    if "scanner_watchlist_raw" not in st.session_state:
-        st.session_state["scanner_watchlist_raw"] = ", ".join(
-            _load_saved_watchlist()
-        )
-
-    watchlist_raw = st.text_area(
-        "Watchlist — stocks you'd be happy to own if assigned",
-        height=90,
-        key="scanner_watchlist_raw",
-    )
-    watchlist = _parse_watchlist(watchlist_raw)
-
-    # Persist whenever the parsed list changes so edits survive restarts.
-    if watchlist and watchlist != st.session_state.get("scanner_watchlist_saved"):
-        _save_watchlist(watchlist)
-        st.session_state["scanner_watchlist_saved"] = watchlist
-
-    b1, b2 = st.columns([4, 1])
-    with b1:
-        scan_clicked = st.button(
-            "🔄 Scan All",
-            type="primary",
-            use_container_width=True,
-            disabled=(dp is None or not watchlist),
-            key="scanner_scan_btn",
-        )
-    with b2:
-        st.button(
-            "↺ Default list", on_click=_reset_watchlist,
-            use_container_width=True, key="scanner_reset_btn",
-            help=f"Restore the {len(DEFAULT_WATCHLIST)}-ticker quality list.",
-        )
-
-    return {
-        "min_score": min_score,
-        "min_iv_rank": min_iv_rank,
-        "watchlist": watchlist,
-        "scan_clicked": scan_clicked,
-    }
-
-
-def _exposure_fits() -> Callable[[ScanRow], Optional[int]]:
-    """
-    fits(row) → contracts of that put that fit the Ledger's exposure
-    limits, or None when no account size is set.
-    """
-    settings = ledger_ui.load_settings()
-    account = float(settings.get("account_size") or 0)
-    if account <= 0:
-        return lambda row: None
-    try:
-        _, ledger = ledger_ui.load_ledger()
-    except Exception:  # noqa: BLE001
-        return lambda row: None
-    report = compute_exposure(
-        list(ledger.positions.values()), account,
-        settings["max_ticker_pct"], settings["max_total_pct"],
-    )
-
-    def fits(row: ScanRow) -> Optional[int]:
-        return max_new_csp_contracts(
-            report, row.ticker, row.strike or 0.0,
-            settings["max_ticker_pct"], settings["max_total_pct"],
-        )
-    return fits
-
-
 def _session_note(now: Optional[datetime] = None) -> tuple[str, bool]:
     """(message, is_warning) describing the session for same-day trades."""
     now = (now or datetime.now(_MARKET_TZ)).astimezone(_MARKET_TZ)
@@ -1030,98 +757,3 @@ def _session_note(now: Optional[datetime] = None) -> tuple[str, bool]:
         f"Close everything by {CLOSE_BY}.",
         False,
     )
-
-
-# ---------------------------------------------------------------------------
-# Public entry point
-# ---------------------------------------------------------------------------
-
-def render_scanner(dp=None) -> None:
-    """Render the Daily Scanner tab."""
-    st.subheader("☀️ Daily Scanner — Same-Day CSP")
-    st.caption(
-        "The best put to sell now and buy back before today's close, on a "
-        "stock you'd own — assignment is only the worst case if you can't "
-        "close. Ranked by what today's decay should earn after the spread."
-    )
-
-    if dp is None:
-        st.warning("No data provider available — cannot scan.", icon="⚠️")
-        return
-
-    cfg = _render_controls(dp)
-    st.divider()
-
-    fits = _exposure_fits()
-    params = PremiumParams()
-
-    note, warn = _session_note()
-    (st.warning if warn else st.info)(note, icon="⏰")
-
-    cache_key = (tuple(cfg["watchlist"]), date.today().isoformat())
-    cached_at: Optional[datetime] = st.session_state.get("scanner_scanned_at")
-    cached_key = st.session_state.get("scanner_cache_key")
-    rows: Optional[list[ScanRow]] = st.session_state.get("scanner_results")
-
-    is_stale = (
-        cached_at is None
-        or cached_key != cache_key
-        or (datetime.now() - cached_at).total_seconds() > _CACHE_TTL_SECONDS
-    )
-
-    # Scan on explicit click, or when the cache key changed and we already
-    # have stale data to refresh. First visit waits for the button.
-    if cfg["scan_clicked"] or (rows is not None and is_stale):
-        progress = st.progress(0.0, text="Scanning watchlist…")
-
-        def _bump(done: int, total: int) -> None:
-            progress.progress(
-                done / total, text=f"Scanned {done}/{total} tickers…",
-            )
-
-        rows = scan_watchlist(dp, cfg["watchlist"], params, progress_cb=_bump)
-        progress.empty()
-        st.session_state["scanner_results"] = rows
-        st.session_state["scanner_scanned_at"] = datetime.now()
-        st.session_state["scanner_cache_key"] = cache_key
-        cached_at = st.session_state["scanner_scanned_at"]
-
-    if not rows:
-        st.info(
-            "Click **🔄 Scan All** to find the richest puts to sell on your "
-            "watchlist.",
-            icon="👆",
-        )
-        return
-
-    # IV-rank floor is applied live so the slider stays instant.
-    apply_iv_floor(rows, cfg["min_iv_rank"])
-
-    # Tradeable rows by score, then everything muted at the bottom.
-    visible = sorted(
-        (r for r in rows if not r.tradeable or r.score >= cfg["min_score"]),
-        key=lambda r: (0 if r.tradeable else 1, -r.score),
-    )
-    hidden = len(rows) - len(visible)
-
-    stamp = cached_at.strftime("%I:%M %p").lstrip("0") if cached_at else "—"
-    st.caption(
-        f"Last scanned: {stamp}  ·  {len(rows)} tickers  ·  earliest expiration ≤ {MAX_DTE}d"
-        + (f"  ·  {hidden} below min score hidden" if hidden > 0 else "")
-    )
-    if any(r.iv_rank_source != "iv" for r in rows if r.tradeable):
-        st.caption(
-            "IV Rank ≈ = estimated from realised volatility. Each scan stores "
-            f"today's implied vol; after {_IV_HISTORY_MIN_POINTS} days of "
-            "history a ticker switches to true IV rank."
-        )
-
-    if not visible:
-        st.info("No tickers meet the current filters.", icon="🔍")
-        return
-
-    for r in visible:
-        _render_row(r, fits(r) if r.tradeable else None)
-
-    st.divider()
-    _render_summary(rows)

@@ -1,0 +1,143 @@
+"""
+Your uploaded Fidelity data — positions and activity — for this session.
+
+Saved to the app's database only when a password protects the app
+(APP_PASSWORD); otherwise it lives in the browser session and is gone on
+refresh. Raw CSV text is what's stored: main.py reloads modules after a
+deploy, and parsed objects from before a reload don't compare equal to new
+ones, so everything is re-parsed from text.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Optional
+
+import streamlit as st
+
+from data import store
+from portfolio.edge import MatchResult, RoundTrip, edge_scores, group_trades, match_round_trips
+from portfolio.fidelity_import import merge_fills, parse_activity, parse_positions
+from portfolio.household import (
+    DEFAULT_TICKER_CAP, DEFAULT_WHEEL_CAP, HouseholdReport, build_household,
+)
+from ui.auth import app_password
+
+_POSITIONS = "personal.positions_csv"
+_ACTIVITY = "personal.activity_csv"
+_RISK_SETTINGS = "personal.risk_settings"
+
+
+def can_save() -> bool:
+    return bool(app_password())
+
+
+def _load(key: str, default):
+    if key not in st.session_state:
+        saved = None
+        if can_save():
+            try:
+                saved = store.get_pref(key)
+            except Exception:  # noqa: BLE001
+                saved = None
+        st.session_state[key] = saved if saved is not None else default
+    return st.session_state[key]
+
+
+def _save(key: str, value) -> None:
+    st.session_state[key] = value
+    if can_save():
+        try:
+            store.set_pref(key, value)
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"Loaded for now, but not saved: {exc}")
+
+
+# ── Positions ─────────────────────────────────────────────────────────
+
+def set_positions(text: str) -> None:
+    parse_positions(text)            # raises ValueError on a wrong file
+    _save(_POSITIONS, text)
+
+
+def clear_positions() -> None:
+    _save(_POSITIONS, "")
+
+
+def risk_settings() -> dict:
+    return {
+        "wheel_cap": DEFAULT_WHEEL_CAP, "ticker_cap": DEFAULT_TICKER_CAP,
+        "exclude": None,             # None = leave out 529 plans
+        **(_load(_RISK_SETTINGS, {}) or {}),
+    }
+
+
+def save_risk_settings(settings: dict) -> None:
+    if settings != risk_settings():
+        _save(_RISK_SETTINGS, settings)
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _accounts_and_stamp(text: str) -> tuple[list[str], str]:
+    parsed = parse_positions(text)
+    return sorted({h.account for h in parsed.holdings}), parsed.as_of
+
+
+def accounts() -> tuple[list[str], str]:
+    text = _load(_POSITIONS, "")
+    return _accounts_and_stamp(text) if text else ([], "")
+
+
+def household() -> Optional[HouseholdReport]:
+    """None until a positions file has been uploaded."""
+    text = _load(_POSITIONS, "")
+    if not text:
+        return None
+    s = risk_settings()
+    names, _ = accounts()
+    exclude = s["exclude"]
+    if exclude is None:
+        exclude = [a for a in names if a.startswith("529")]
+    return build_household(
+        parse_positions(text).holdings, exclude_accounts=exclude,
+        wheel_cap=s["wheel_cap"], ticker_cap=s["ticker_cap"],
+    )
+
+
+# ── Activity ──────────────────────────────────────────────────────────
+
+def activity_files() -> list[dict]:
+    """[{'name', 'account', 'text'}] in upload order."""
+    raw = _load(_ACTIVITY, "[]")
+    return json.loads(raw or "[]")
+
+
+def add_activity(name: str, account: str, text: str) -> int:
+    """Store one export; returns how many option fills it holds."""
+    fills = parse_activity(text, account).fills
+    if not fills:
+        raise ValueError("No option trades found in that file.")
+    files = [f for f in activity_files() if f["text"] != text]
+    files.append({"name": name, "account": account, "text": text})
+    _save(_ACTIVITY, json.dumps(files))
+    return len(fills)
+
+
+def clear_activity() -> None:
+    _save(_ACTIVITY, "[]")
+
+
+def matched_history() -> tuple[list[RoundTrip], Optional[MatchResult]]:
+    files = activity_files()
+    if not files:
+        return [], None
+    result = match_round_trips(merge_fills(
+        [parse_activity(f["text"], f["account"]).fills for f in files]
+    ))
+    return group_trades(result.trips), result
+
+
+def history_scores(strategy: str) -> dict[str, float]:
+    """0–100 per ticker from your own trades; empty when none uploaded."""
+    trades, _ = matched_history()
+    return edge_scores(trades, strategy)

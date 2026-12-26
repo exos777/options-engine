@@ -120,7 +120,7 @@ CC:
 
 ## Screener — Max Premium · Low Assignment
 
-The Screener tab compares BOTH sides for the selected expiration
+The Screener (Wheel → One ticker in depth) compares BOTH sides for the selected expiration
 (`scoring/assignment.py`, `ui/assignment_view.py`) and answers: "which
 side pays most while keeping assignment under my limit?"
 
@@ -170,7 +170,11 @@ side pays most while keeping assignment under my limit?"
   bearish → CC).
 - Nothing guarantees zero assignment; earnings before expiry are flagged.
 
-## Roll Events (Manage Position)
+## Roll Events (Manage & Roll)
+
+Roll search is 7–30 DTE, 7–14 preferred. (Overrides "DTE > 21 → NO TRADE"
+for rolls only.) Leg 1's realized profit or loss is always shown on its
+own, never blended into the roll's net credit.
 
 Rolls are priced with events in mind (`scoring/roll_events.py`). By the
 trader's choice, events NEVER remove a roll — the app always shows the
@@ -197,39 +201,74 @@ three picks (Safe / Balanced / Premium) and explains the event instead.
   that still pays (Leg 2 or the next two weeks); if none, the top roll
   becomes Safe and the next best Balanced; Premium = most credit of the
   rest.
-- The panel names the last valid (7–21 DTE) expiration before the report,
+- The panel names the last valid (7–30 DTE) expiration before the report,
   or says every roll spans it.
 
-## Daily Scanner — Same-Day CSP Mode
+## Tabs
 
-The Daily Scanner tab is a separate mode for selling a put and buying
-it back THE SAME DAY. Assignment is only the worst case if the trade
-can't be closed, so the watchlist holds only quality stocks the trader
-would own. Its rules override the wheel filters above for this tab only:
+Day Trade | Wheel (Weekly puts / Covered calls / One ticker in depth) |
+Manage & Roll | Risk | Journal | My Edge. Day trades and the wheel have
+different rules: never apply one side's filters to the other.
 
-- CSP only (no covered calls).
-- Earliest expiration only — a daily if listed, else the nearest weekly;
-  never more than 7 DTE. Today's expiration counts until the 4:00 pm ET
-  close. (Overrides "DTE < 5 → NO TRADE".)
-- Ranked by what a same-day round trip should earn
-  (`scoring/csp_premium.py`):
-  - decay today = |theta| (Tradier greeks, per day) × session hours
-    left ÷ 6.5, capped at 70% of the credit
-  - net edge = decay today − bid/ask spread (paid in and out)
-  - puts whose decay can't beat the spread are dropped
-- Score: net edge per $ of collateral 35%, liquidity 25% (spread 50%,
-  today's volume 30%, open interest 20%), delta 20% (sweet spot
-  0.10–0.20), distance vs expected move 10%, IV rank 5%, support 5%.
-- Earnings are ALLOWED but flagged, and halve the decay estimate: event
-  premium doesn't bleed intraday. (Overrides the earnings hard filter.)
-- Downtrend regime is a −10 score penalty and a badge, not a block.
-- Hard filters: OTM only, |delta| 0.05–0.35, bid ≥ $0.05, spread ≤ 10%
-  of mid, OI or volume ≥ 100.
-- Each pick shows a plan: target price if decay holds, stop at 2× credit,
-  close by 3:45 pm ET, cost if assigned, cash required, contracts that
-  fit the Ledger's limits; plus a "Compare strikes" table (top 3).
-- The Ledger raises an action alert after 3:30 pm ET for any put opened
-  today that is still open.
+## Day Trade Tab — Same-Day CSP Mode
+
+For selling a put and buying it back THE SAME DAY. Assignment is only the
+worst case if the trade can't be closed. Its rules override the wheel
+filters above for this tab only:
+
+- CSP only (no covered calls). The app never places orders.
+- Universe is broad (`DAY_WATCHLIST`: high premium, IV and volume,
+  recent IPOs included). Names in `DAY_TRADE_ONLY` get a badge and never
+  appear in the wheel list.
+- Nearest expiration from tomorrow on, never more than 7 DTE. "Skip
+  same-day expirations" is on by default; the trader can turn it off.
+  (Overrides "DTE < 5 → NO TRADE".)
+- Two steps: the scan picks a strike per ticker, then up to 10 names are
+  watched live. Stocks down enough to qualify come first, then by score.
+- Signals (`scoring/entry_signal.py`): WAIT, WATCH, ENTRY CONFIRMED,
+  MANAGE POSITION, EXIT, INVALIDATED. "Oversold" alone never confirms.
+  ENTRY CONFIRMED needs all of:
+  - 9:45 am–2:30 pm ET, fresh bars (12 minutes or newer)
+  - down on the day, a pullback of at least 0.35 daily ATR
+  - 15 minutes without a new low, and 3 of 5 confirmations (higher low,
+    above the 9-bar EMA, above VWAP, RSI turning up, selling volume fading)
+  - QQQ not breaking down, and the daily loss limit not reached
+- Exits: 50% of the credit, stop at 2× credit, stock at the strike, or
+  3:45 pm ET. These are alerts; the app can't close anything.
+- Strike pick (`scoring/csp_premium.py`): net edge = decay today − spread;
+  OTM only, |delta| 0.05–0.35, bid ≥ $0.05, spread ≤ 10% of mid, OI or
+  volume ≥ 100. Earnings are allowed but flagged.
+- The ranking score (`scoring/opportunity.py`) has seven factors with
+  weights the trader can edit. A missing factor is left out and the
+  coverage is shown; never fill it with a guess.
+- Credits use the bid. Adding at a higher price is flagged.
+- Thresholds and weights are unvalidated starting points, not a tested
+  edge. Say so wherever they are explained.
+
+## Weekly Wheel Scan
+
+`scoring/weekly.py`: 7–14 DTE preferred, 5–21 allowed, priced at the bid,
+all wheel hard filters apply. Contracts are the most that fit the
+household caps; 0 means the cap is already used up.
+
+## Household Risk
+
+`portfolio/household.py` reads a Fidelity positions export. Defaults:
+all short-put obligations ≤ 10% of the household, one ticker ≤ 3%.
+Margin buying power never counts as cash. Files are a snapshot, so
+always show their date.
+
+## My Edge
+
+`portfolio/edge.py` matches Fidelity fills FIFO, groups them into trades,
+and compares by strategy, ticker and DTE. Under 20 trades is labelled
+"too few". Unmatched closes are counted and shown, never guessed.
+
+## Privacy
+
+The repo is public. Never commit account data, real trades or P&L, not
+even in tests or screenshots. Uploads stay in the browser session unless
+`APP_PASSWORD` is set; then the app asks for it and saves them.
 
 ## Position Sizing
 
@@ -268,9 +307,23 @@ App must always answer:
 - `scoring/assignment.py` — chart-aware probability of assignment, CC-vs-CSP picks (Screener)
 - `ui/assignment_view.py` — Screener "Max Premium · Low Assignment" panel
 - `scoring/csp_premium.py` — same-day CSP scorer (Daily Scanner)
-- `ui/scanner.py` — Daily Scanner tab, same-day CSP mode (records ATM IV daily for true IV rank)
+- `ui/scanner.py` — same-day CSP scan (records ATM IV daily for true IV rank)
+- `ui/day_desk.py` — Day Trade tab: signal board, open day trades
+- `ui/wheel_desk.py` — Wheel tab: weekly puts and covered calls
+- `ui/risk_view.py`, `ui/edge_view.py` — Risk and My Edge tabs
+- `ui/auth.py` — optional `APP_PASSWORD` gate
+- `ui/personal_data.py` — uploaded Fidelity files (session, or DB with a password)
+- `ui/style.py` — shared CSS and card helpers
+- `indicators/intraday.py` — VWAP, 9 EMA, RSI, opening range from 5-minute bars
+- `scoring/entry_signal.py` — entry and exit signals
+- `scoring/opportunity.py` — seven-factor ranking score
+- `scoring/weekly.py` — best weekly put or call per ticker
+- `portfolio/fidelity_import.py` — Fidelity activity and positions parsers
+- `portfolio/edge.py` — trade matching and results by strategy
+- `portfolio/household.py` — household caps and contract sizing
+- `portfolio/day_pnl.py` — today's trades, loss limit
 - `scoring/roll_events.py` — earnings / IV-event awareness for rolls (event move, event-adjusted credit)
-- `ui/ledger.py` — Ledger tab (journal, alerts, exposure, performance)
+- `ui/ledger.py` — Journal tab (journal, alerts, exposure, performance)
 - `app/main.py` — Streamlit entry point
 - `config.py` — secrets loader (dotenv)
 

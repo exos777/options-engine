@@ -14,7 +14,7 @@ import os
 # Ensure project root is on the path when running from the app/ subdirectory
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-# Force-reload all project modules to bust Streamlit Cloud's stale module cache.
+# Reload project modules after a deploy to bust Streamlit Cloud's stale module cache.
 # Without this, cached .pyc from a prior deploy can shadow the current source.
 #
 # IMPORTANT: modules that define dataclasses crossing the @st.cache_data
@@ -35,12 +35,30 @@ def _matches(name: str, prefixes: tuple[str, ...]) -> bool:
     return any(name == p or name.startswith(p) for p in prefixes)
 
 
-for _mod_name in list(sys.modules):
-    if _matches(_mod_name, _MODEL_PREFIXES):
-        importlib.reload(sys.modules[_mod_name])
-for _mod_name in list(sys.modules):
-    if _matches(_mod_name, _PROJECT_PREFIXES) and not _matches(_mod_name, _MODEL_PREFIXES):
-        importlib.reload(sys.modules[_mod_name])
+def _source_stamp() -> float:
+    """Newest modification time across the project's own .py files."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    newest = 0.0
+    for package in ("app", "data", "greeks", "indicators", "portfolio",
+                    "scoring", "strategies", "ui"):
+        for name in os.listdir(os.path.join(root, package)):
+            if name.endswith(".py"):
+                newest = max(newest, os.path.getmtime(os.path.join(root, package, name)))
+    return newest
+
+
+# Reload only when the source changed (a new deploy). Reloading on every
+# rerun also wiped the scanner's per-day cache each time, so every scan
+# re-downloaded history and expirations for the whole watchlist.
+_stamp = _source_stamp()
+if getattr(sys, "_options_engine_stamp", _stamp) != _stamp:
+    for _mod_name in list(sys.modules):
+        if _matches(_mod_name, _MODEL_PREFIXES):
+            importlib.reload(sys.modules[_mod_name])
+    for _mod_name in list(sys.modules):
+        if _matches(_mod_name, _PROJECT_PREFIXES) and not _matches(_mod_name, _MODEL_PREFIXES):
+            importlib.reload(sys.modules[_mod_name])
+sys._options_engine_stamp = _stamp
 
 import streamlit as st
 
@@ -64,7 +82,12 @@ from ui import ledger as ledger_ui
 from ui.assignment_view import render_assignment_panel
 from ui import recommendations as rec_ui
 from ui.position_management import render_position_manager
-from ui.scanner import render_scanner
+from ui import style
+from ui.auth import require_login
+from ui.day_desk import render_day_desk
+from ui.edge_view import render_edge
+from ui.risk_view import render_risk
+from ui.wheel_desk import render_covered_calls, render_weekly_puts
 
 
 # ---------------------------------------------------------------------------
@@ -72,10 +95,10 @@ from ui.scanner import render_scanner
 # ---------------------------------------------------------------------------
 
 st.set_page_config(
-    page_title="Options Screener",
+    page_title="Options Desk",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 # ---------------------------------------------------------------------------
@@ -96,13 +119,14 @@ for _k, _v in _SESSION_DEFAULTS.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v
 
-st.title("📈 Weekly Options Screener")
-st.caption("Covered Calls & Cash-Secured Puts")
+require_login()
+style.inject()
+st.title("Options Desk")
 
 st.markdown("""
 <style>
 /* Quick ticker buttons */
-div[data-testid="column"] > div > div > div > button {
+section[data-testid="stSidebar"] div[data-testid="column"] button {
     background-color: #1a4a2e;
     color: #3fb950;
     border: 1px solid #3fb950;
@@ -110,12 +134,12 @@ div[data-testid="column"] > div > div > div > button {
     font-weight: 700;
     font-size: 13px;
 }
-div[data-testid="column"] > div > div > div > button:hover {
+section[data-testid="stSidebar"] div[data-testid="column"] button:hover {
     background-color: #3fb950;
     color: #0d1117;
     border-color: #3fb950;
 }
-div[data-testid="column"] > div > div > div > button:focus {
+section[data-testid="stSidebar"] div[data-testid="column"] button:focus {
     background-color: #3fb950;
     color: #0d1117;
     border-color: #3fb950;
@@ -142,7 +166,7 @@ div[data-testid="column"] > div > div > div > button:focus {
     font-weight: 600;
 }
 @media (max-width: 640px) {
-    /* Phones: let labels wrap so all four tabs fit without scrolling. */
+    /* Phones: let labels wrap so all the tabs fit without scrolling. */
     [data-testid="stTabs"] [role="tablist"]:not([data-testid="stTabs"] [data-testid="stTabs"] *) {
         gap: 0.25rem;
     }
@@ -499,7 +523,7 @@ def _render_csp_capacity(result) -> None:
     account = float(settings.get("account_size") or 0)
     if account <= 0:
         st.caption(
-            "📒 Set your account size in the Ledger tab to see how many "
+            "📒 Set your account size in the Journal tab to see how many "
             "contracts fit your exposure limits."
         )
         return
@@ -531,15 +555,27 @@ hist_df = st.session_state.get("hist_df")
 full_ind = st.session_state.get("full_ind")
 expected_move: float = st.session_state.get("expected_move", 0.0)
 
-tab_scanner, tab_screener, tab_ledger, tab_position = st.tabs([
-    "☀️ Daily Scanner",
-    "\U0001f4ca Screener",
-    "📒 Ledger",
-    "\U0001f504 Manage Position",
+tab_day, tab_wheel, tab_position, tab_risk, tab_ledger, tab_edge = st.tabs([
+    "Day Trade", "Wheel", "Manage & Roll", "Risk", "Journal", "My Edge",
 ])
 
-with tab_scanner:
-    render_scanner(dp=dp)
+with tab_day:
+    render_day_desk(dp, live=_tradier_live)
+
+with tab_wheel:
+    tab_puts, tab_calls, tab_screener = st.tabs([
+        "Weekly puts", "Covered calls", "One ticker in depth",
+    ])
+    with tab_puts:
+        render_weekly_puts(dp)
+    with tab_calls:
+        render_covered_calls(dp)
+
+with tab_risk:
+    render_risk()
+
+with tab_edge:
+    render_edge()
 
 # Rendered before Manage Position: the ledger's "Manage" button queues a
 # pre-fill that the position form applies later in this same run.
@@ -549,7 +585,7 @@ with tab_ledger:
 with tab_screener:
     if result is None:
         st.info(
-            "Enter a ticker and click **Run Screener** to get started.",
+            "Open the sidebar (top left), enter a ticker and click **Run Screener**.",
             icon="👈",
         )
     else:

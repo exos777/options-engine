@@ -32,6 +32,7 @@ from scoring.position_decision import (
     verdict_confidence,
 )
 from scoring.roll_events import (
+    ROLL_MAX_DTE,
     EventContext,
     last_expiration_before,
     measure_event_move,
@@ -643,9 +644,9 @@ def render_position_manager(dp=None) -> None:
 
 
 def _later_expirations(
-    expirations: list[str], leg2: str, max_dte: int = 21, limit: int = 2,
+    expirations: list[str], leg2: str, max_dte: int = ROLL_MAX_DTE, limit: int = 3,
 ) -> list[str]:
-    """The next *limit* expirations after Leg 2, within the 21-DTE roll window."""
+    """The next *limit* expirations after Leg 2, within the roll window."""
     out: list[str] = []
     for exp in sorted(expirations or []):
         if exp <= leg2:
@@ -763,7 +764,7 @@ def _render_event_panel(
             avoid_txt = (
                 f" To stay clear of the report, pick Leg 2 = **{avoid}**."
                 if avoid else
-                " No roll expiration in the 7–21 day window ends before the "
+                " No roll expiration in the 7–30 day window ends before the "
                 "report, so every roll here holds through earnings."
             )
         else:
@@ -935,6 +936,30 @@ def _render_decision(
     _render_roll_alternatives(picks, pos)
 
 
+def _render_leg1_result(pos: OpenPosition, btc: float, sto: float) -> None:
+    """
+    What closing Leg 1 realizes, on its own. A roll's net credit can look
+    like income while it locks in a loss, so the two are never blended.
+    """
+    result = pos.original_premium - btc
+    if pos.original_premium <= 0:
+        return
+    if result >= 0:
+        st.success(
+            f"Leg 1 closes at a **profit of ${result:.2f}** per share "
+            f"(sold {pos.original_premium:.2f}, buy back {btc:.2f})."
+        )
+        return
+    st.error(
+        f"Leg 1 closes at a **realized loss of ${-result:.2f}** per share, "
+        f"${-result * 100:,.0f} per contract (sold {pos.original_premium:.2f}, "
+        f"buy back {btc:.2f}). The new ${sto:.2f} credit is a separate trade "
+        "with new risk; it doesn't cancel this loss. Roll only if you would "
+        "sell the new contract today with no position open.",
+        icon="⚠️",
+    )
+
+
 def _render_roll_math_card(
     pos: OpenPosition,
     best_roll: RollCandidate,
@@ -964,6 +989,8 @@ def _render_roll_math_card(
             f"${sto:.2f} − ${btc:.2f} = {'+' if net >= 0 else '−'}${abs(net):.2f} "
             f"per share (${abs(net) * 100:,.0f} per contract)"
         )
+
+    _render_leg1_result(pos, btc, sto)
 
     # Outcome line
     st.markdown("**If rolled and later assigned:**")

@@ -51,7 +51,7 @@ RV_TO_IV = 1.20
 
 # Roll window — a "pick this expiration instead" suggestion must fit it.
 ROLL_MIN_DTE = 7
-ROLL_MAX_DTE = 21
+ROLL_MAX_DTE = 30
 
 
 @dataclass

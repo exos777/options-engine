@@ -486,3 +486,24 @@ def test_request_accepts_absolute_urls():
         tp._request("/markets/quotes")
     assert mock_get.call_args_list[0][0][0] == "https://api.tradier.com/beta/x"
     assert mock_get.call_args_list[1][0][0] == "https://api.tradier.com/v1/markets/quotes"
+
+
+def test_get_intraday_builds_new_york_bars(monkeypatch):
+    seen = {}
+
+    def fake_get(path, params=None):
+        seen.update(path=path, params=params)
+        return {"series": {"data": [
+            {"time": "2026-12-22T09:35:00", "open": 2, "high": 3, "low": 1, "close": 2.5, "volume": 20},
+            {"time": "2026-12-22T09:30:00", "open": 1, "high": 2, "low": 1, "close": 2, "volume": 10},
+        ]}}
+    from data import tradier_provider as tp_mod
+    monkeypatch.setattr(tp_mod, "_get", fake_get)
+    df = tp_mod.get_intraday("mu")
+    assert seen["path"] == "/markets/timesales" and seen["params"]["interval"] == "5min"
+    assert list(df["Close"]) == [2, 2.5] and df.index.tz is None
+
+    monkeypatch.setattr(tp_mod, "_get", lambda *a, **k: {"series": None})
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        tp_mod.get_intraday("mu")

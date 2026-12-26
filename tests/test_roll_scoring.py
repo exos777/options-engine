@@ -106,8 +106,10 @@ def test_csp_rejects_low_open_interest():
 def test_csp_rejects_dte_outside_window():
     pos = make_csp()
     c_short = make_roll(dte=5)
-    c_long = make_roll(dte=30)
+    c_month = make_roll(dte=30)
+    c_long = make_roll(dte=31)
     assert score_roll_candidate(c_short, pos).rejected
+    assert not score_roll_candidate(c_month, pos).rejected
     assert score_roll_candidate(c_long, pos).rejected
 
 

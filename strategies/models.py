@@ -75,6 +75,8 @@ class OptionContract:
     gamma: Optional[float] = None
     theta: Optional[float] = None
     vega: Optional[float] = None
+    prev_close: Optional[float] = None   # option's previous close
+    day_high: Optional[float] = None     # option's high today
 
     @property
     def mid(self) -> float:

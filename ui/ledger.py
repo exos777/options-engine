@@ -289,7 +289,7 @@ def _render_positions(ledger: Ledger, live: Optional[dict]) -> None:
                 k = _short_key(s)
                 if row[1].button("🔄 Manage", key=f"ldg_manage_{k}", use_container_width=True):
                     st.session_state[PM_PREFILL_KEY] = _manage_prefill(pos, s)
-                    st.toast(f"Loaded {s.ticker} {s.strike:g}{kind[0]} into 🔄 Manage Position.")
+                    st.toast(f"Loaded {s.ticker} {s.strike:g}{kind[0]} into the Manage & Roll tab.")
                 if row[2].button("Expired", key=f"ldg_exp_{k}", use_container_width=True):
                     _log_lifecycle(s, TradeAction.EXPIRED)
                 if row[3].button("Assigned", key=f"ldg_asg_{k}", use_container_width=True):
@@ -402,7 +402,7 @@ def _render_performance(ledger: Ledger) -> None:
 
 def queue_trade_prefill(
     ticker: str, strike: float, expiration: date, price: float,
-    option_type: str = "put", note: str = "",
+    option_type: str = "put", note: str = "", contracts: int = 1,
 ) -> None:
     """
     Pre-fill the Log a Trade form with a sell-to-open. Called by other
@@ -412,7 +412,7 @@ def queue_trade_prefill(
         "ldg_f_action": TradeAction.SELL_TO_OPEN,
         "ldg_f_ticker": ticker,
         "ldg_f_date": date.today(),
-        "ldg_f_qty": 1,
+        "ldg_f_qty": max(int(contracts), 1),
         "ldg_f_type": option_type,
         "ldg_f_strike": float(strike),
         "ldg_f_exp": expiration,
@@ -643,7 +643,7 @@ def _render_settings(settings: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def render_ledger(dp=None) -> None:
-    st.subheader("📒 Wheel Ledger")
+    st.subheader("Journal")
     st.caption("Every put and call you sell, tracked through the full wheel cycle.")
 
     try:

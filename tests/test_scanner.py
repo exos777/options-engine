@@ -9,6 +9,8 @@ import pytest
 from strategies.models import ChartRegime
 import ui.scanner as scanner
 from ui.scanner import (
+    DAY_TRADE_ONLY,
+    DAY_WATCHLIST,
     DEFAULT_WATCHLIST,
     ScanRow,
     _COLOR_MUTED,
@@ -287,7 +289,7 @@ def test_save_and_load_watchlist_round_trips(tmp_path, monkeypatch):
 
 def test_load_watchlist_falls_back_to_default_when_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(scanner, "_PREFS_PATH", tmp_path / "nope.json")
-    assert _load_saved_watchlist() == list(DEFAULT_WATCHLIST)
+    assert _load_saved_watchlist() == list(DAY_WATCHLIST)
 
 
 def test_load_watchlist_cleans_dupes_and_falls_back_on_garbage(tmp_path, monkeypatch):
@@ -297,7 +299,7 @@ def test_load_watchlist_cleans_dupes_and_falls_back_on_garbage(tmp_path, monkeyp
     assert _load_saved_watchlist() == ["AAPL", "MSFT"]
 
     prefs.write_text("not json at all", encoding="utf-8")
-    assert _load_saved_watchlist() == list(DEFAULT_WATCHLIST)
+    assert _load_saved_watchlist() == list(DAY_WATCHLIST)
 
 
 def test_watchlist_persists_in_store_over_legacy_file(tmp_path, monkeypatch):
@@ -459,6 +461,17 @@ def test_saved_old_default_upgrades_but_custom_list_is_kept(tmp_path, monkeypatc
     old_core = ["AAPL", "AMD", "AMZN", "GOOG", "INTC", "META", "MSFT", "MU",
                 "NFLX", "NVDA", "PLTR", "QQQ", "SNOW", "SPY", "TSLA"]
     _save_watchlist(old_core)
-    assert _load_saved_watchlist() == list(DEFAULT_WATCHLIST)
+    assert _load_saved_watchlist() == list(DAY_WATCHLIST)
     _save_watchlist(old_core[:-1] + ["COIN"])
     assert _load_saved_watchlist() == old_core[:-1] + ["COIN"]
+    _save_watchlist(list(DEFAULT_WATCHLIST))          # the 48-name default
+    assert _load_saved_watchlist() == list(DAY_WATCHLIST)
+
+
+def test_day_trade_only_names_are_scanned_but_kept_out_of_the_quality_list():
+    assert DAY_TRADE_ONLY <= set(DAY_WATCHLIST)
+    assert not DAY_TRADE_ONLY & set(DEFAULT_WATCHLIST)
+
+
+def test_pick_expiration_can_skip_same_day():
+    assert _pick_expiration([_exp(0), _exp(1)], MORNING, min_dte=1) == (_exp(1), 1)

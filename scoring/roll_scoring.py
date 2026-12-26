@@ -8,7 +8,7 @@ Hard filters reject candidates outright:
   - |delta| >= DELTA_HARD_CAP (0.35)
   - poor liquidity (OI < min)
   - wide spreads (>15%)
-  - DTE outside 7–21
+  - DTE outside 7–30
 
 Earnings / IV events never reject a roll (see roll_events): they lower
 the score — more when the strike sits inside the expected event move —
@@ -40,6 +40,8 @@ from typing import Literal, Optional
 
 from scoring.roll_events import (
     EVENT_PENALTY,
+    ROLL_MAX_DTE,
+    ROLL_MIN_DTE,
     CandidateEvent,
     EventContext,
     assess_candidate,
@@ -418,10 +420,10 @@ def score_roll_candidate(
                 f"OI {candidate.open_interest} < min {min_open_interest}"
             ),
         )
-    if not (7 <= candidate.dte <= 21):
+    if not (ROLL_MIN_DTE <= candidate.dte <= ROLL_MAX_DTE):
         return RollScore(
             score=0.0, rejected=True,
-            rejection_reason=f"DTE {candidate.dte} outside 7–21 window",
+            rejection_reason=f"DTE {candidate.dte} outside {ROLL_MIN_DTE}–{ROLL_MAX_DTE} window",
         )
     event: Optional[CandidateEvent] = None
     if event_ctx is not None:

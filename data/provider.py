@@ -300,5 +300,23 @@ def get_historical(symbol: str, months: int = 6) -> pd.DataFrame:
     return df
 
 
+def get_intraday(symbol: str, days: int = 8) -> pd.DataFrame:
+    """
+    5-minute regular-session bars on a naive New York-time index.
+    Tradier-first, yfinance-fallback (about 15 minutes behind, which the
+    signal engine reports as stale rather than acting on).
+    """
+    tradier_result = _try_tradier("get_intraday", symbol, days=days)
+    if tradier_result is not None:
+        return tradier_result
+
+    df = _ticker(symbol).history(period="5d", interval="5m", prepost=False)
+    if df.empty:
+        raise ValueError(f"No intraday data for '{symbol}'.")
+    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+    if df.index.tz is not None:
+        df.index = df.index.tz_convert("America/New_York").tz_localize(None)
+    return df.sort_index()
+
 
 # days_to_expiration and earnings_warning are imported from data.common

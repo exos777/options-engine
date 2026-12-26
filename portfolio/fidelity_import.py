@@ -1,0 +1,291 @@
+"""
+Fidelity CSV importer — activity (fills) and positions.
+
+Reads the exports as downloaded, in any of the layouts Fidelity produces:
+
+  Activity   · Accounts & Trade → Activity → Download ("Run Date, Action…")
+             · Active Trader Pro activity ("Date, Activity Description…")
+  Positions  · Portfolio Positions ("Account number, Account name…")
+             · Active Trader Pro positions ("Symbol, Expiration, …")
+
+Fidelity exports carry a DATE for each fill, never a time, and nothing
+about market conditions. Nothing here invents them: fields that aren't in
+the file stay absent, and callers must say so.
+
+Amounts are Fidelity's own net cash (commission and fees already taken
+out), so downstream P&L must not subtract fees again.
+
+Pure functions only — no Streamlit, no database.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
+from typing import Optional
+
+# "-AMD261127P425", "IBIT261224C27.5"
+_OCC = re.compile(r"^-?([A-Z][A-Z.]*?)\d?(\d{2})(\d{2})(\d{2})([CP])(\d+(?:\.\d+)?)$")
+_AS_OF = re.compile(r"as of (\d{4}-\d{2}-\d{2})", re.I)
+_CASH = re.compile(r"^(SPAXX|FDRXX|FCASH|FZFXX|CORE|CASH)\b", re.I)
+
+STO, BTC, BTO, STC = "STO", "BTC", "BTO", "STC"
+EXPIRED, ASSIGNED = "EXPIRED", "ASSIGNED"
+
+
+@dataclass(frozen=True)
+class OptionSymbol:
+    ticker: str
+    expiration: date
+    option_type: str      # "put" / "call"
+    strike: float
+
+
+@dataclass(frozen=True)
+class Fill:
+    """One option fill or lifecycle event."""
+    trade_date: date
+    account: str
+    action: str           # STO / BTC / BTO / STC / EXPIRED / ASSIGNED
+    symbol: OptionSymbol
+    contracts: int
+    price: float          # per share; 0 for expired / assigned
+    amount: float         # net cash after commission and fees
+    seq: int = 0          # position in the file, oldest first
+
+    @property
+    def identity(self) -> tuple:
+        """Everything but file order — used to spot overlapping exports."""
+        return (self.trade_date, self.account, self.action, self.symbol,
+                self.contracts, self.price, self.amount)
+
+
+@dataclass
+class ActivityImport:
+    fills: list[Fill] = field(default_factory=list)
+    skipped: int = 0                  # non-option rows (dividends, stock…)
+    unreadable: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Holding:
+    account: str
+    ticker: str
+    quantity: float
+    value: float                      # market value, signed
+    last: float = 0.0
+    option: Optional[OptionSymbol] = None
+    is_cash: bool = False
+    avg_cost: float = 0.0             # per share; 0 when not in the file
+
+
+@dataclass
+class PositionsImport:
+    holdings: list[Holding] = field(default_factory=list)
+    as_of: str = ""
+    unreadable: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Parsing helpers
+# ---------------------------------------------------------------------------
+
+def _num(raw) -> float:
+    """'$1,234.50' / '--' / '(12.00)' / '' → float (0.0 when blank)."""
+    s = str(raw or "").strip().replace("$", "").replace(",", "").replace("+", "")
+    if s in ("", "--", "-", "n/a", "N/A"):
+        return 0.0
+    negative = s.startswith("(") and s.endswith(")")
+    s = s.strip("()").rstrip("%")
+    try:
+        value = float(s)
+    except ValueError:
+        return 0.0
+    return -value if negative else value
+
+
+def parse_symbol(raw) -> Optional[OptionSymbol]:
+    m = _OCC.match(str(raw or "").strip().replace(" ", ""))
+    if not m:
+        return None
+    ticker, yy, mm, dd, cp, strike = m.groups()
+    try:
+        exp = date(2000 + int(yy), int(mm), int(dd))
+    except ValueError:
+        return None
+    return OptionSymbol(ticker, exp, "put" if cp == "P" else "call", float(strike))
+
+
+def _date(raw) -> Optional[date]:
+    s = str(raw or "").strip()
+    for fmt in ("%m/%d/%Y", "%b-%d-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _table(text: str, starts: tuple[str, ...]) -> list[dict]:
+    """Rows of the CSV table whose header begins with one of *starts*."""
+    lines = text.lstrip("\ufeff").splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.lstrip("\ufeff").lstrip('"').startswith(starts):
+            return list(csv.DictReader(io.StringIO("".join(lines[i:]))))
+    return []
+
+
+def decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+# ---------------------------------------------------------------------------
+# Activity
+# ---------------------------------------------------------------------------
+
+def _classify(action: str) -> Optional[str]:
+    a = action.upper()
+    if "SOLD OPENING" in a:
+        return STO
+    if "BOUGHT CLOSING" in a:
+        return BTC
+    if "BOUGHT OPENING" in a:
+        return BTO
+    if "SOLD CLOSING" in a:
+        return STC
+    if a.startswith("EXPIRED"):
+        return EXPIRED
+    if a.startswith("ASSIGNED"):
+        return ASSIGNED
+    return None
+
+
+def parse_activity(text: str, account: str = "") -> ActivityImport:
+    """
+    Option fills from a Fidelity activity export, oldest first.
+
+    *account* labels rows of a single-account export, which has no account
+    column. Expirations and assignments use the "as of" date (the actual
+    expiration) rather than the date Fidelity posted them.
+    """
+    rows = _table(text, ("Run Date", "Date,"))
+    if not rows:
+        raise ValueError(
+            "This doesn't look like a Fidelity activity export — no "
+            "'Run Date' or 'Date' header found."
+        )
+    out = ActivityImport()
+    parsed: list[Fill] = []
+    for row in rows:
+        when = _date(row.get("Run Date") or row.get("Date"))
+        if when is None:
+            continue                         # footer / disclaimer
+        action_text = row.get("Action") or row.get("Activity Description") or ""
+        action = _classify(action_text.strip())
+        if action is None:
+            out.skipped += 1
+            continue
+        symbol = parse_symbol(row.get("Symbol"))
+        contracts = int(abs(_num(row.get("Quantity"))))
+        if symbol is None or contracts == 0:
+            out.unreadable.append(action_text[:90])
+            continue
+        if action in (EXPIRED, ASSIGNED):
+            posted = _AS_OF.search(action_text)
+            when = date.fromisoformat(posted.group(1)) if posted else min(
+                when, symbol.expiration,
+            )
+        parsed.append(Fill(
+            trade_date=when,
+            account=(row.get("Account") or account or "Fidelity").strip(),
+            action=action,
+            symbol=symbol,
+            contracts=contracts,
+            price=_num(row.get("Price ($)", row.get("Price"))),
+            amount=_num(row.get("Amount ($)", row.get("Amount"))),
+        ))
+    # Exports list the newest row first.
+    parsed.reverse()
+    out.fills = [replace(f, seq=i) for i, f in enumerate(parsed)]
+    return out
+
+
+def merge_fills(batches: list[list[Fill]]) -> list[Fill]:
+    """
+    Combine exports that may overlap. Two identical fills inside ONE file
+    are real partial fills and both stay; the same fill seen in two files
+    is counted once — so each fill appears as often as in the file that
+    shows it most.
+    """
+    keep: Counter = Counter()
+    merged: list[Fill] = []
+    for batch in batches:
+        seen: Counter = Counter()
+        for f in batch:
+            seen[f.identity] += 1
+            if seen[f.identity] > keep[f.identity]:
+                merged.append(f)
+        for k, n in seen.items():
+            keep[k] = max(keep[k], n)
+    merged.sort(key=lambda f: f.trade_date)     # stable: keeps file order
+    return [replace(f, seq=i) for i, f in enumerate(merged)]
+
+
+# ---------------------------------------------------------------------------
+# Positions
+# ---------------------------------------------------------------------------
+
+def parse_positions(text: str) -> PositionsImport:
+    """Holdings (stock, funds, cash, options) from a positions export."""
+    rows = _table(text, ("Account number", "Account Number", "Symbol,"))
+    if not rows:
+        raise ValueError(
+            "This doesn't look like a Fidelity positions export — no "
+            "'Symbol' or 'Account number' header found."
+        )
+    out = PositionsImport()
+    stamp = re.search(r"as of ([^\n\"]+)", text[:400])
+    if stamp:
+        out.as_of = stamp.group(1).strip()
+    else:
+        downloaded = re.search(r"Date downloaded ([^\n\"]+)", text)
+        out.as_of = downloaded.group(1).strip() if downloaded else ""
+
+    for raw in rows:
+        row = {(k or "").strip().lower(): v for k, v in raw.items() if k}
+        symbol = str(row.get("symbol") or "").strip()
+        account = str(row.get("account name") or row.get("account") or "").strip()
+        if not symbol or not account:
+            continue
+        value = _num(row.get("current value", row.get("value")))
+        quantity = _num(row.get("quantity"))
+        last = _num(row.get("last price", row.get("last")))
+        option = parse_symbol(symbol)
+        bare = symbol.replace("*", "").strip()
+        if option is None and (_CASH.match(bare) or "SPAXX" in bare or "FDRXX" in bare):
+            out.holdings.append(Holding(account, "CASH", value, value, 1.0, None, True))
+            continue
+        if "PENDING" in bare.upper():
+            out.holdings.append(Holding(account, "CASH", value, value, 1.0, None, True))
+            continue
+        if option is None and quantity == 0 and value == 0:
+            continue
+        out.holdings.append(Holding(
+            account=account,
+            ticker=option.ticker if option else bare,
+            quantity=quantity,
+            value=value,
+            last=last,
+            option=option,
+            avg_cost=_num(row.get("average cost basis", row.get("$ avg cost"))),
+        ))
+    if not out.holdings:
+        raise ValueError("No positions found in the file.")
+    return out

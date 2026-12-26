@@ -11,8 +11,9 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -28,6 +29,8 @@ from data.common import (
 )
 
 logger = logging.getLogger(__name__)
+
+_MARKET_TZ = ZoneInfo("America/New_York")
 
 # ---------------------------------------------------------------------------
 # Auth + transport
@@ -354,6 +357,8 @@ def get_option_chain(
             gamma=gamma,
             theta=theta,
             vega=vega,
+            prev_close=_safe_float(opt.get("prevclose")) or None,
+            day_high=_safe_float(opt.get("high")) or None,
         )
         if option_type == "call":
             calls.append(contract)
@@ -453,6 +458,39 @@ def get_historical(symbol: str, months: int = 6) -> pd.DataFrame:
     df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
     df.sort_index(inplace=True)
     return df
+
+
+def get_intraday(symbol: str, days: int = 8) -> pd.DataFrame:
+    """
+    5-minute bars for the regular session, today plus the prior sessions
+    inside the last *days* calendar days.
+
+    Returns Open/High/Low/Close/Volume on a naive New York-time index.
+    Raises ValueError when Tradier has no bars for the symbol.
+    """
+    sym = _clean_symbol(symbol)
+    now = datetime.now(_MARKET_TZ)
+    start = now - timedelta(days=max(1, days))
+    data = _get(
+        "/markets/timesales",
+        {
+            "symbol": sym,
+            "interval": "5min",
+            "start": f"{start:%Y-%m-%d} 09:30",
+            "end": f"{now:%Y-%m-%d %H:%M}",
+            "session_filter": "open",
+        },
+    )
+    rows = _as_list((data.get("series") or {}).get("data"))
+    if not rows:
+        raise ValueError(f"No intraday data for '{sym}'.")
+    df = pd.DataFrame(rows)
+    df.index = pd.to_datetime(df["time"])
+    df = df.rename(columns={
+        "open": "Open", "high": "High", "low": "Low",
+        "close": "Close", "volume": "Volume",
+    })[["Open", "High", "Low", "Close", "Volume"]]
+    return df.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
 
 # days_to_expiration and earnings_warning are imported from data.common
